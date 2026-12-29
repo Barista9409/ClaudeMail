@@ -54,9 +54,13 @@ final class MailFormatTests: XCTestCase {
         assert a[0].get_content() == bytes(i % 256 for i in range(300))
         assert max(len(l) for l in open(sys.argv[1],'rb').read().split(b'\\r\\n')) < 200
         """
+        // 引数で渡すと、Mac が濁点を分けてしまい比べられない。ファイルで渡す。
+        let check = file.appendingPathExtension("py")
+        try Data(script.utf8).write(to: check)
+        defer { try? FileManager.default.removeItem(at: check) }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        p.arguments = ["python3", "-c", script, file.path]
+        p.arguments = ["python3", check.path, file.path]
         try p.run()
         p.waitUntilExit()
         XCTAssertEqual(p.terminationStatus, 0)
