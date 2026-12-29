@@ -1,0 +1,23 @@
+{
+  "manifest_version": "0.3",
+  "name": "claudemail",
+  "display_name": "ClaudeMail",
+  "version": "0.1.0",
+  "description": "ClaudeMail で開いているメールを読み、返信欄に下書きを入れます。",
+  "long_description": "ClaudeMail で ⌘J などを押して渡したメールだけを読めます。送信、削除、転送はできません。",
+  "author": { "name": "Barista9409" },
+  "server": {
+    "type": "node",
+    "entry_point": "server/index.cjs",
+    "mcp_config": {
+      "command": "node",
+      "args": ["${__dirname}/server/index.cjs"],
+      "env": {}
+    }
+  },
+  "tools": [
+    { "name": "read_mail", "description": "ClaudeMail から渡されたメールを読む" },
+    { "name": "write_reply_draft", "description": "ClaudeMail の返信欄に下書きを入れる" }
+  ],
+  "compatibility": { "platforms": ["darwin"], "runtimes": { "node": ">=18.0.0" } }
+}

@@ -1,0 +1,19 @@
+{
+  "name": "claudemail-extension",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild src/index.mjs --bundle --platform=node --target=node18 --format=cjs --outfile=bundle/server/index.cjs",
+    "pack": "npm run build && mcpb validate bundle/manifest.json && mcpb pack bundle ClaudeMail.mcpb",
+    "test": "npm run build && node --test test/extension.test.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@anthropic-ai/mcpb": "^2.1.2",
+    "esbuild": "^0.28.2"
+  }
+}

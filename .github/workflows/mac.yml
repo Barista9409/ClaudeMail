@@ -1,0 +1,39 @@
+name: Mac アプリ
+on:
+  push:
+    paths: ["app/**", "extension/**", "scripts/**", ".github/workflows/mac.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: swift --version
+      - name: 中心部分のテスト
+        run: cd app && swift test
+      - name: 組み立て
+        run: scripts/build-app.sh
+        env:
+          BUILD_NUMBER: ${{ github.run_number }}
+      - name: 拡張機能のテスト
+        run: cd extension && npm test
+      - name: 動かして連携を確かめる
+        run: scripts/check-app.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: 画面
+          path: app/dist/shots
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ClaudeMail
+          path: app/dist/ClaudeMail.dmg

@@ -1,0 +1,130 @@
+import XCTest
+@testable import ClaudeMailCore
+
+final class DraftTests: XCTestCase {
+    private func highlighted(_ d: Draft) -> [String] { d.claudeRanges.map { (d.text as NSString).substring(with: $0) } }
+
+    private func typed(_ d: Draft, replace target: String, with new: String) -> Draft {
+        var d = d
+        let old = d.text as NSString
+        let range = old.range(of: target)
+        let length = (new as NSString).length
+        d.edit(newText: old.replacingCharacters(in: range, with: new),
+               edited: NSRange(location: range.location, length: length), delta: length - range.length)
+        return d
+    }
+
+    func testEditedParagraphLosesHighlight() {
+        var d = Draft()
+        d.insertFromClaude("高橋様\n1月22日でお願いします。\n家具は済ませます😀。\nよろしく。\n")
+        XCTAssertFalse(d.hasHumanText)
+        d = typed(d, replace: "済ませ", with: "前日までに動かし")
+        XCTAssertEqual(highlighted(d), ["高橋様\n1月22日でお願いします。\n", "よろしく。"])
+        XCTAssertTrue(d.hasHumanText)
+    }
+
+    func testAddingNewlineKeepsHighlight() {
+        var d = Draft()
+        d.insertFromClaude("一行目\n二行目")
+        d.edit(newText: "一行目\n\n二行目", edited: NSRange(location: 3, length: 1), delta: 1)
+        XCTAssertEqual(highlighted(d), ["一行目", "\n二行目"])
+        XCTAssertFalse(d.hasHumanText)
+    }
+
+    func testDeleteAllThenType() {
+        var d = Draft()
+        d.insertFromClaude("消す文")
+        d.edit(newText: "", edited: NSRange(location: 0, length: 0), delta: -3)
+        XCTAssertEqual(d.claudeRanges, [])
+        XCTAssertFalse(d.hasHumanText)
+        d.edit(newText: "自分", edited: NSRange(location: 0, length: 2), delta: 2)
+        XCTAssertTrue(d.hasHumanText)
+    }
+
+    func testRestore() {
+        var d = Draft(text: "自分の文")
+        d.insertFromClaude("Claude の文")
+        XCTAssertTrue(d.canRestore)
+        d.restore()
+        XCTAssertEqual(d.text, "自分の文")
+        XCTAssertFalse(d.canRestore)
+    }
+}
+
+final class HandoffTests: XCTestCase {
+    func testExpiryAndSeparation() {
+        var h = Handoffs()
+        let start = Date()
+        let a = h.issue(threadID: "a", now: start)
+        let b = h.issue(threadID: "b", now: start)
+        XCTAssertEqual(h.threadID(for: a.lowercased(), now: start), "a")
+        XCTAssertEqual(h.threadID(for: b, now: start), "b")
+        XCTAssertNil(h.threadID(for: "XXXXXXXX", now: start))
+        XCTAssertNil(h.threadID(for: a, now: start.addingTimeInterval(Handoffs.lifetime + 1)))
+    }
+}
+
+final class RequestTests: XCTestCase {
+    private let thread = MailThread(id: "1", account: "個人", subject: "件名", shortDate: "", unread: false,
+                                    messages: [MailMessage(from: "A", to: "B", date: "今日", body: String(repeating: "あ", count: 20_000))])
+
+    func testLinkRoundTrip() {
+        let prompt = "日程 & 費用=#1? +α"
+        let items = URLComponents(url: ClaudeRequest.link(prompt: prompt), resolvingAgainstBaseURL: false)?.queryItems
+        XCTAssertEqual(items?.first?.value, prompt)
+    }
+
+    func testInlineIsCutAndSaysSo() {
+        let r = ClaudeRequest.reply.inlinePrompt(thread: thread, draft: "")
+        XCTAssertTrue(r.truncated)
+        XCTAssertLessThan(r.text.count, 14_000)
+        XCTAssertFalse(r.text.contains("ClaudeMail"))
+    }
+}
+
+private struct FakeBackend: BridgeBackend {
+    func readMail(handoffID: String) throws -> ReadMailResult {
+        guard handoffID == "GOOD" else { throw BridgeError.unknownHandoff }
+        return ReadMailResult(thread: MailThread(id: "1", account: "個人", subject: "件名", shortDate: "", unread: false,
+                                                 messages: [MailMessage(from: "A", to: "B", date: "今日", body: "本文")]),
+                              knowledge: "メモ", draft: "")
+    }
+    func writeReplyDraft(handoffID: String, body: String) throws -> WriteStatus { .inserted }
+}
+
+final class BridgeTests: XCTestCase {
+    private func ask(_ json: String) throws -> [String: Any] {
+        let data = BridgeRouter.reply(to: Data(json.utf8), token: "t", backend: FakeBackend())
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+
+    func testRouter() throws {
+        XCTAssertEqual(try ask(#"{"token":"t","method":"read_mail","params":{"handoff_id":"GOOD"}}"#)["ok"] as? Bool, true)
+        for bad in [#"{"token":"x","method":"read_mail","params":{"handoff_id":"GOOD"}}"#,
+                    #"{"token":"t","method":"read_mail","params":{"handoff_id":"BAD"}}"#,
+                    #"{"token":"t","method":"send","params":{"handoff_id":"GOOD"}}"#,
+                    #"{"token":"t","method":"write_reply_draft","params":{"handoff_id":"GOOD","body":" "}}"#,
+                    "こわれた"] {
+            XCTAssertEqual(try ask(bad)["ok"] as? Bool, false, bad)
+        }
+    }
+
+    /// 本物の拡張機能（Node.js）から、本物の窓口につなぐ。
+    func testExtensionOverSocket() throws {
+        let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../../extension/test/bridge-check.mjs").standardized
+        let dir = URL(fileURLWithPath: "/tmp/cm-\(UUID().uuidString.prefix(8))")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let server = try BridgeServer(directory: dir) { BridgeRouter.reply(to: $0, token: $1, backend: FakeBackend()) }
+        defer { server.stop() }
+        let mode = try FileManager.default.attributesOfItem(atPath: dir.appendingPathComponent("bridge-token").path)[.posixPermissions]
+        XCTAssertEqual(mode as? Int, 0o600)
+        let node = Process()
+        node.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        node.arguments = ["node", script.path]
+        node.environment = ProcessInfo.processInfo.environment.merging(["CLAUDEMAIL_DIR": dir.path]) { $1 }
+        try node.run()
+        node.waitUntilExit()
+        XCTAssertEqual(node.terminationStatus, 0)
+    }
+}
