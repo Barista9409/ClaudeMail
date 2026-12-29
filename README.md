@@ -4,7 +4,7 @@
 
 Gmail と Google カレンダーを扱う macOS のアプリ。読んでいるメールを Claude Desktop に渡し、返信の下書きを返信欄に入れてもらう。
 
-**今は試作（0.2.0）**。仕様は [docs/SPEC.md](docs/SPEC.md)。[プライバシーポリシー](docs/privacy.md)・[利用規約](docs/terms.md)
+**今は試作（0.3.0）**。仕様は [docs/SPEC.md](docs/SPEC.md)。[プライバシーポリシー](docs/privacy.md)・[利用規約](docs/terms.md)
 
 ## できること
 - Gmail：複数アカウント、全フォルダーとラベル、検索、返信・全員に返信・転送・新規、添付、下書きの保存、送信の取り消し（5 秒）、アーカイブ、ゴミ箱、迷惑メール、スター、ラベル
@@ -12,12 +12,12 @@ Gmail と Google カレンダーを扱う macOS のアプリ。読んでいる�
 - Claude：要点と注意点、返信の下書き、書き直し。送信や削除、カレンダーの操作はできない
 
 ## 使い始める（Mac：Apple シリコン、macOS 15 以降）
-1. GitHub にログインし、[Actions](https://github.com/Barista9409/ClaudeMail/actions/workflows/mac.yml) のいちばん上の成功した実行を開く。下の「Artifacts」から **ClaudeMail** をダウンロードする
-2. 中の `ClaudeMail.dmg` を開き、ClaudeMail を「アプリケーション」に入れて開く。止められたら「システム設定」→「プライバシーとセキュリティ」→「このまま開く」
+1. [ClaudeMail.dmg をダウンロード](https://github.com/Barista9409/ClaudeMail/releases/latest/download/ClaudeMail.dmg)する
+2. 開いて、ClaudeMail を「アプリケーション」に入れて開く。止められたら「システム設定」→「プライバシーとセキュリティ」→「このまま開く」
 3. [Google につなぐ準備](docs/google-setup.md) をして、ログインする
 4. Claude Desktop にログインし、ClaudeMail の設定（`⌘,`）→「Claude」→「入れる」→ Claude 側で「インストール」
 
-新しい版に入れ替えると、キーチェーンの確認が 1 回出る。Mac のパスワードを入れて「常に許可」を選ぶ。
+新しい版が出ると、左下に知らせが出る（起動したときと 6 時間ごとに確かめる）。「更新する」を押すと、入れ替えて開き直す。手で入れ替えたときは、キーチェーンの確認が 1 回出るので「常に許可」を選ぶ。
 
 ## 中身
 | 場所 | 内容 |
@@ -26,6 +26,9 @@ Gmail と Google カレンダーを扱う macOS のアプリ。読んでいる�
 | `extension/` | Claude Desktop に入れる拡張機能（Node.js） |
 | `scripts/build-app.sh` | Mac で `.app` と `.dmg` を作る |
 | `scripts/check-app.sh` | 組み立てたアプリを動かし、ログインから送信、予定、拡張機能との連携まで確かめる |
+| `scripts/check-update.sh` | 偽の新しい版への更新と、ログイン情報の引き継ぎを確かめる |
 | `test/fake-google.mjs` | 自動テスト用の、Google の代わり。中のメールは架空 |
 
 `app/`・`extension/`・`scripts/`・`test/` を push すると、GitHub Actions がテストと組み立てをして、画面の画像も残す。
+
+新しい版を出すときは、`VERSION` を上げ、`CHANGELOG.md` に同じ番号の見出しと内容を書いて push する。テストが通ると、Actions が Releases に置く。
