@@ -25,6 +25,12 @@ final class AppModel: ObservableObject {
     @Published var query = ""
     @Published private(set) var searched = ""
     @Published var selectedID: ThreadKey?
+    /// 2 件以上をまとめて選んでいるときだけ入る。
+    @Published private(set) var picked: Set<ThreadKey> = []
+    private var anchor: ThreadKey?
+    /// 値が変わるたびに、検索欄や Claude への入力欄へ移る。
+    @Published private(set) var searchFocus = 0
+    @Published private(set) var claudeFocus = 0
     @Published var notice: Notice?
     @Published var toast: Toast?
     @Published private(set) var loading = false
@@ -53,7 +59,21 @@ final class AppModel: ObservableObject {
     @Published var knowledgeFile: URL { didSet { UserDefaults.standard.set(knowledgeFile.path, forKey: "knowledgeFile") } }
     @Published var alwaysInline: Bool { didSet { UserDefaults.standard.set(alwaysInline, forKey: "alwaysInline") } }
     private(set) var handoffs = Handoffs()
+    /// Claude に頼んだときの返信欄の文。そのままなら、確認せずに置き換えてよい。
+    private var askedText: [ThreadKey: String] = [:]
     private var server: BridgeServer?
+
+    // 外部の画像
+    @Published var alwaysImages = UserDefaults.standard.bool(forKey: "alwaysImages") { didSet { UserDefaults.standard.set(alwaysImages, forKey: "alwaysImages") } }
+    @Published private(set) var imageSenders = Set(UserDefaults.standard.stringArray(forKey: "imageSenders") ?? [])
+    func trustImages(_ sender: String) {
+        imageSenders.insert(sender.lowercased())
+        UserDefaults.standard.set(imageSenders.sorted(), forKey: "imageSenders")
+    }
+    /// 迷惑メールでは、いつも止める。
+    func showsImages(_ message: MailMessage) -> Bool {
+        !message.labels.contains("SPAM") && (alwaysImages || imageSenders.contains(message.from.email.lowercased()))
+    }
 
     // アカウント
     @Published private(set) var vault = Vault()
@@ -66,6 +86,7 @@ final class AppModel: ObservableObject {
     private var listener: LoopbackListener?
     private var poll: Timer?
     private var generation = 0
+    private(set) var lastUndo: (() -> Void)?
     let calendar = CalendarModel()
     let updater = Updater()
 
@@ -101,6 +122,7 @@ final class AppModel: ObservableObject {
             fail("Claude とつなぐ準備ができませんでした", error)
         }
         calendar.report = { [weak self] in self?.fail($0, $1) }
+        calendar.say = { [weak self] text, undo in self?.toast = Toast(text: text, button: "元に戻す", action: undo) }
         do { vault = try store.load() } catch { fail("Google のログイン情報を読めませんでした", error) }
         accountsChanged()
         updater.prepare = { [weak self] in await self?.finish() }
@@ -121,7 +143,7 @@ final class AppModel: ObservableObject {
 
     var accounts: [Account] { vault.accounts }
     var shownAccounts: [Account] {
-        if case .label(let account, _, _) = folder { return accounts.filter { $0.email == account } }
+        if case .label(let account, _, _) = scope { return accounts.filter { $0.email == account } }
         return accounts.filter { filter == nil || $0.email == filter }
     }
     func account(_ email: String) -> Account? { accounts.first { $0.email == email } }
@@ -210,6 +232,9 @@ final class AppModel: ObservableObject {
 
     // MARK: 一覧
 
+    /// 検索は、迷惑メールとゴミ箱の中を除いて、すべてのメールから探す。
+    var scope: Folder { searched.isEmpty || [.system("SPAM"), .system("TRASH")].contains(folder) ? folder : .all }
+
     var visibleThreads: [MailThread] {
         ThreadMerge.merge(shownAccounts.compactMap { a in lists[a.email].map { ($0.threads, $0.next != nil) } })
     }
@@ -229,21 +254,24 @@ final class AppModel: ObservableObject {
     func open(_ folder: Folder) {
         screen = .mail
         self.folder = folder
+        (query, searched) = ("", "")
         newKey = nil
-        selectedID = nil
+        unselect()
         reload()
     }
     func show(account: String?) {
         filter = account
         if case .label(let owner, _, _) = folder, account != nil, owner != account { folder = .system("INBOX") }
-        selectedID = nil
+        unselect()
         reload()
     }
     func search() {
         searched = query.trimmingCharacters(in: .whitespaces)
-        selectedID = nil
+        unselect()
         reload()
     }
+    func focusSearch() { screen = .mail; searchFocus += 1 }
+    private func unselect() { selectedID = nil; picked = []; anchor = nil }
 
     func reload() {
         lists = [:]
@@ -253,7 +281,7 @@ final class AppModel: ObservableObject {
     func refresh(quiet: Bool) {
         generation += 1
         let now = generation
-        let (folder, searched) = (folder, searched)
+        let (folder, searched) = (scope, searched)
         if !quiet { loading = true }
         Task {
             await withTaskGroup(of: Void.self) { group in
@@ -293,7 +321,7 @@ final class AppModel: ObservableObject {
     func loadMore() {
         guard !loading else { return }
         loading = true
-        let (now, folder, searched) = (generation, folder, searched)
+        let (now, folder, searched) = (generation, scope, searched)
         Task {
             for a in shownAccounts {
                 guard let next = lists[a.email]?.next else { continue }
@@ -313,29 +341,71 @@ final class AppModel: ObservableObject {
 
     func select(_ key: ThreadKey) {
         newKey = nil
+        picked = []
+        anchor = key
         selectedID = key
-        load(key)
+        load(key, opening: true)
     }
 
-    private func load(_ key: ThreadKey) {
+    /// 一覧の行を押したとき。Shift で範囲、⌘ で 1 件ずつ足せる。
+    func click(_ key: ThreadKey, _ flags: NSEvent.ModifierFlags) {
+        let ids = visibleThreads.map(\.id)
+        var new = Set(targets)
+        if flags.contains(.shift), let from = anchor.flatMap(ids.firstIndex), let to = ids.firstIndex(of: key) {
+            new = Set(ids[min(from, to)...max(from, to)])
+        } else if flags.contains(.command) {
+            if new.remove(key) == nil { new.insert(key) }
+            anchor = key
+        } else { return select(key) }
+        if new.count > 1 { picked = new; newKey = nil }
+        else if let one = new.first { select(one) }
+        else { unselect() }
+    }
+
+    /// 操作の相手。まとめて選んでいればその全部、そうでなければ開いている 1 件。
+    var targets: [ThreadKey] {
+        if picked.isEmpty { return newKey == nil ? [selectedID].compactMap { $0 } : [] }
+        return visibleThreads.map(\.id).filter(picked.contains)
+    }
+    /// 右クリックやドラッグをした行の相手。
+    func targets(from key: ThreadKey) -> [ThreadKey] { picked.contains(key) ? targets : [key] }
+
+    func step(_ by: Int) {
+        let ids = visibleThreads.map(\.id)
+        let now = (picked.isEmpty ? selectedID : anchor).flatMap(ids.firstIndex)
+        if let next = ids[safe: now.map { $0 + by } ?? 0] { select(next) }
+    }
+
+    private func load(_ key: ThreadKey, opening: Bool = false) {
         Task {
             do {
-                full[key] = try await gmail(key.account).thread(key.id)
-                if selectedID == key, full[key]?.unread == true { change(key, remove: ["UNREAD"]) }
+                let thread = try await gmail(key.account).thread(key.id)
+                full[key] = thread
+                guard selectedID == key else { return }
+                if thread.unread { change([key], remove: ["UNREAD"]) }
+                // 下書きの一覧から開いたら、すぐ続きを書けるようにする。
+                if opening, folder == .system("DRAFT"), let last = thread.messages.last(where: \.isDraft) {
+                    if outgoing[key] == nil { resume(last, in: thread) } else { composing.insert(key) }
+                }
             } catch {
                 if selectedID == key { fail("メールを開けませんでした", error) }
             }
         }
     }
 
-    func change(_ key: ThreadKey, add: Set<String> = [], remove: Set<String> = []) {
-        apply(key, add: add, remove: remove)
+    func thread(_ key: ThreadKey) -> MailThread? { lists[key.account]?.threads.first { $0.id == key } ?? full[key] }
+
+    func change(_ keys: [ThreadKey], add: Set<String> = [], remove: Set<String> = []) {
+        for key in keys { apply(key, add: add, remove: remove) }
         Task {
             do {
-                try await gmail(key.account).modify(key.id, add: add, remove: remove)
-                refreshLabels(key.account)
+                _ = try await inOrder(keys) { key in try await self.gmail(key.account).modify(key.id, add: add, remove: remove) }
+                Set(keys.map(\.account)).forEach(refreshLabels)
             } catch { fail("変更できませんでした", error); refresh(quiet: true) }
         }
+    }
+    func toggleStar(_ keys: [ThreadKey]) {
+        if keys.allSatisfy({ thread($0)?.starred == true }) { change(keys, remove: ["STARRED"]) } else { change(keys, add: ["STARRED"]) }
     }
     private func refreshLabels(_ email: String) {
         Task { if let new = try? await gmail(email).labels() { labels[email] = new } }
@@ -347,58 +417,64 @@ final class AppModel: ObservableObject {
         }
     }
 
-    enum Move { case archive, trash, spam, inbox }
-
-    func move(_ key: ThreadKey, _ move: Move) {
-        let was = (full[key] ?? visibleThreads.first { $0.id == key })?.labels ?? []
-        let words: String, add: Set<String>, remove: Set<String>
-        switch move {
-        case .archive: (words, add, remove) = ("アーカイブしました", [], ["INBOX"])
-        case .trash: (words, add, remove) = ("ゴミ箱に入れました", ["TRASH"], ["INBOX"])
-        case .spam: (words, add, remove) = ("迷惑メールにしました", ["SPAM"], ["INBOX"])
-        case .inbox: (words, add, remove) = ("受信トレイに戻しました", ["INBOX"], ["TRASH", "SPAM"])
+    func move(_ keys: [ThreadKey], to place: Place) {
+        var keys = keys
+        if case .label(let account, _, let name) = place {
+            let mine = keys.filter { $0.account == account }
+            if mine.count < keys.count { notice = Notice(title: "移せないメールがあります", detail: "「\(name)」は \(label(account)) のラベルです。ほかのアカウントのメールは移せません。") }
+            keys = mine
         }
-        leave(key, add: add, remove: remove)
+        let jobs = keys.compactMap { key -> (key: ThreadKey, change: LabelChange)? in
+            guard let thread = thread(key) else { return nil }
+            let change = LabelChange(to: place, from: scope, labels: thread.labels)
+            return change.isEmpty ? nil : (key, change)
+        }
+        guard !jobs.isEmpty else { return }
+        leave(jobs)
         Task {
             do {
-                let api = try gmail(key.account)
-                if move == .trash { try await api.trash(key.id) }
-                else {
-                    if was.contains("TRASH") { try await api.untrash(key.id) }
-                    try await api.modify(key.id, add: add, remove: remove.subtracting(["TRASH"]))
+                try await carry(jobs)
+                let undo = { [weak self] in
+                    self?.lastUndo = nil
+                    Task {
+                        do { try await self?.carry(jobs.map { ($0.key, $0.change.reversed) }) } catch { self?.fail("元に戻せませんでした", error) }
+                        self?.refresh(quiet: true)
+                    }
+                    return
                 }
-                refreshLabels(key.account)
-                toast = Toast(text: words, button: "元に戻す") { [weak self] in self?.undo(key, was, move) }
-            } catch { fail("変更できませんでした", error); refresh(quiet: true) }
+                lastUndo = undo
+                toast = Toast(text: (jobs.count > 1 ? "\(jobs.count) 件を" : "") + place.done, button: "元に戻す", action: undo)
+            } catch { fail("移せませんでした", error); refresh(quiet: true) }
         }
     }
 
-    private func undo(_ key: ThreadKey, _ was: Set<String>, _ move: Move) {
-        Task {
-            do {
-                let api = try gmail(key.account)
-                if move == .trash { try await api.untrash(key.id) }
-                if move == .inbox, was.contains("TRASH") { try await api.trash(key.id) }
-                else {
-                    let movable: Set<String> = ["INBOX", "SPAM"]
-                    try await api.modify(key.id, add: was.intersection(movable), remove: movable.subtracting(was))
-                }
-                refresh(quiet: true)
-            } catch { fail("元に戻せませんでした", error) }
+    private func carry(_ jobs: [(key: ThreadKey, change: LabelChange)]) async throws {
+        _ = try await inOrder(jobs) { job in
+            let api = try await self.gmail(job.key.account)
+            // ゴミ箱の出し入れには、専用の入口がある。
+            if job.change.remove.contains("TRASH") { try await api.untrash(job.key.id) }
+            let (add, remove) = (job.change.add.subtracting(["TRASH"]), job.change.remove.subtracting(["TRASH"]))
+            if !add.isEmpty || !remove.isEmpty { try await api.modify(job.key.id, add: add, remove: remove) }
+            if job.change.add.contains("TRASH") { try await api.trash(job.key.id) }
         }
+        Set(jobs.map(\.key.account)).forEach(refreshLabels)
     }
 
-    /// 今の場所からなくなるなら、一覧から外して次のメールを開く。
-    private func leave(_ key: ThreadKey, add: Set<String>, remove: Set<String>) {
+    /// 今の場所からなくなるものを一覧から外し、開いていたメールなら次を開く。
+    private func leave(_ jobs: [(key: ThreadKey, change: LabelChange)]) {
         let ids = visibleThreads.map(\.id)
-        apply(key, add: add, remove: remove)
-        let labels = add
-        let gone = folder.labelID.map(remove.contains) ?? false || !labels.isDisjoint(with: ["TRASH", "SPAM"]) && !labels.contains(folder.labelID ?? "")
-        guard gone else { return }
-        lists[key.account]?.threads.removeAll { $0.id == key }
-        guard selectedID == key else { return }
+        for job in jobs { apply(job.key, add: job.change.add, remove: job.change.remove) }
+        let gone = Set(jobs.map(\.key).filter { key in thread(key).map { !scope.holds($0.labels) } ?? true })
+        guard !gone.isEmpty else { return }
+        for account in Set(gone.map(\.account)) { lists[account]?.threads.removeAll { gone.contains($0.id) } }
+        let wasMany = !picked.isEmpty
+        picked.subtract(gone)
+        if picked.count < 2 { picked = [] }
+        guard wasMany || selectedID.map(gone.contains) == true else { return }
+        let last = ids.lastIndex(where: gone.contains) ?? 0
         selectedID = nil
-        if let i = ids.firstIndex(of: key), let next = ids[safe: i + 1] ?? ids[safe: i - 1] { select(next) }
+        // まとめて片づけた後は、勝手に次を開いて既読にしない。
+        if !wasMany, let next = ids[safe: last + 1] ?? ids[safe: last - 1] { select(next) }
     }
 
     func download(_ file: MailAttachment, account: String) {
@@ -442,6 +518,7 @@ final class AppModel: ObservableObject {
     func composeNew() {
         guard let account = filter ?? accounts.first?.email else { return }
         screen = .mail
+        picked = []
         if let open = outgoing.keys.first(where: { $0.account.isEmpty }) { newKey = open; return }
         let key = ThreadKey(account: "", id: UUID().uuidString)
         outgoing[key] = Outgoing(account: account)
@@ -449,7 +526,7 @@ final class AppModel: ObservableObject {
     }
 
     func startReply(_ kind: Outgoing.Kind = .reply) {
-        guard let thread = selected, let message = thread.latest else { return }
+        guard newKey == nil, picked.isEmpty, let thread = selected, let message = thread.latest else { return }
         let key = thread.id
         guard sending[key] == nil else { toast = Toast(text: "前の返信を送っています。少し待ってください"); return }
         if outgoing[key] == nil { outgoing[key] = Outgoing(kind, to: message, in: thread) }
@@ -472,7 +549,7 @@ final class AppModel: ObservableObject {
             do {
                 guard let id = try await gmail(thread.account).draftID(message: message.id) else { throw GoogleError("下書きが見つかりませんでした。", kind: .notFound) }
                 if let open = draftIDs.first(where: { $0.value == id })?.key {
-                    if open.account.isEmpty { newKey = open } else { selectedID = open; composing.insert(open) }
+                    if open.account.isEmpty { newKey = open; selectedID = nil } else { selectedID = open; composing.insert(open) }
                     return
                 }
                 var mail = Outgoing(resuming: message, in: thread)
@@ -643,23 +720,67 @@ final class AppModel: ObservableObject {
 
     func handOff(_ key: ThreadKey, id: String? = nil) -> String { handoffs.issue(key, id: id) }
 
-    func ask(_ request: ClaudeRequest) {
-        guard screen == .mail, newKey == nil, let thread = selected else { return }
+    func focusClaude() {
+        guard screen == .mail, picked.isEmpty, newKey != nil || selected != nil else { return }
+        claudeFocus += 1
+    }
+
+    func ask(_ request: ClaudeRequest, wish: String = "") {
+        guard screen == .mail, picked.isEmpty, let key = newKey ?? selected?.id, let thread = handedThread(key) else { return }
         guard Self.claudeApp != nil else {
             notice = Notice(title: "Claude Desktop が見つかりません", detail: "claude.com/download から Mac 版を入れて、ログインしてください。")
             return
         }
+        let draft = outgoing[key]?.draft.text ?? ""
+        askedText[key] = draft
         let prompt: String
         if alwaysInline || Self.extensionSeen == nil {
-            let inline = request.inlinePrompt(thread: thread, draft: outgoing[thread.id]?.draft.text ?? "")
+            let inline = request.inlinePrompt(thread: thread, draft: draft, wish: wish)
             prompt = inline.text
-            activity[thread.id] = inline.truncated
-                ? "長いため、古い部分を省いて Claude に渡しました" : "本文を入れて Claude を開きました（拡張機能は使っていません）"
+            activity[key] = inline.truncated
+                ? "長いため、古い部分を省いて渡しました。Claude で Enter を押してください" : "Claude で Enter を押してください。返事は手で写します"
         } else {
-            prompt = request.prompt(handoffID: handOff(thread.id))
-            activity[thread.id] = "Claude を開きました。Enter を押すと始まります"
+            prompt = request.prompt(handoffID: handOff(key), wish: wish)
+            activity[key] = "Claude で Enter を押してください"
         }
         NSWorkspace.shared.open(ClaudeRequest.link(prompt: prompt))
+    }
+
+    /// Claude に渡す内容。新しいメールには、元になるやり取りがない。
+    fileprivate func handedThread(_ key: ThreadKey) -> MailThread? {
+        if key.account.isEmpty { return outgoing[key].map { MailThread(account: $0.account, threadID: key.id, historyID: "", snippet: "", messages: []) } }
+        return full[key]
+    }
+
+    fileprivate func receive(_ body: String, for key: ThreadKey) -> WriteStatus {
+        let now = outgoing[key]?.draft
+        let changed = now?.hasHumanText == true && askedText[key] != now?.text
+        askedText[key] = nil
+        if changed {
+            pending[key] = body
+            composing.insert(key)
+            activity[key] = "Claude の下書きが届きました"
+        } else { insert(body, into: key) }
+        comeBack(to: key)
+        return changed ? .waiting : .inserted
+    }
+
+    /// 下書きが届いたら、確かめられるように ClaudeMail を前に出す。別のメールを見ている最中なら、知らせるだけにする。
+    private func comeBack(to key: ThreadKey) {
+        guard (newKey ?? selectedID) != key || screen != .mail || !NSApp.isActive else { return }
+        let show = { [weak self] in
+            guard let self else { return }
+            self.screen = .mail
+            self.picked = []
+            if key.account.isEmpty { self.newKey = key } else { self.newKey = nil; self.selectedID = key }
+        }
+        if NSApp.isActive {
+            toast = Toast(text: "Claude の下書きが届きました", button: "開く", action: show)
+        } else {
+            show()
+            NSApp.activate(ignoringOtherApps: true)
+            NSApp.requestUserAttention(.informationalRequest)
+        }
     }
 
     func acceptPending(_ key: ThreadKey) {
@@ -667,12 +788,12 @@ final class AppModel: ObservableObject {
         insert(body, into: key)
     }
 
-    fileprivate func insert(_ body: String, into key: ThreadKey) {
+    private func insert(_ body: String, into key: ThreadKey) {
         prepare(key)
         edit(key) { $0.draft.insertFromClaude(body) }
-        activity[key] = "Claude が下書きを入れました"
+        activity[key] = "下書きが入りました。確かめて送ってください"
     }
-    fileprivate func prepare(_ key: ThreadKey) {
+    private func prepare(_ key: ThreadKey) {
         if outgoing[key] == nil, let thread = full[key], let message = thread.latest { outgoing[key] = Outgoing(.reply, to: message, in: thread) }
         composing.insert(key)
     }
@@ -702,28 +823,28 @@ private struct Backend: BridgeBackend {
     func readMail(handoffID: String) throws -> ReadMailResult {
         try MainActor.assumeIsolated {
             let thread = try find(handoffID)
-            model.activity[thread.id] = "Claude がこのメールを読みました"
-            return ReadMailResult(thread: thread, knowledge: model.knowledge(), draft: model.outgoing[thread.id]?.draft.text ?? "")
+            let key = try self.key(handoffID)
+            model.activity[key] = "Claude が読んでいます…"
+            return ReadMailResult(thread: thread, knowledge: model.knowledge(), draft: model.outgoing[key]?.draft.text ?? "")
         }
     }
 
     func writeReplyDraft(handoffID: String, body: String) throws -> WriteStatus {
         try MainActor.assumeIsolated {
-            let key = try find(handoffID).id
+            _ = try find(handoffID)
+            let key = try self.key(handoffID)
             guard model.sending[key] == nil else { throw BridgeError("この返信は、今送信しているところです。") }
-            if model.outgoing[key]?.draft.hasHumanText == true {
-                model.pending[key] = body
-                model.composing.insert(key)
-                return .waiting
-            }
-            model.insert(body, into: key)
-            return .inserted
+            return model.receive(body, for: key)
         }
     }
 
     @MainActor private func find(_ handoffID: String) throws -> MailThread {
-        guard let key = model.handoffs.thread(for: handoffID), let thread = model.full[key] else { throw BridgeError.unknownHandoff }
+        guard let thread = model.handedThread(try self.key(handoffID)) else { throw BridgeError.unknownHandoff }
         return thread
+    }
+    @MainActor private func key(_ handoffID: String) throws -> ThreadKey {
+        guard let key = model.handoffs.thread(for: handoffID) else { throw BridgeError.unknownHandoff }
+        return key
     }
 }
 

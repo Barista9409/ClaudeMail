@@ -13,10 +13,10 @@ struct ClaudeMailApp: App {
 
     var body: some Scene {
         Window("ClaudeMail", id: "main") {
-            RootView().environmentObject(delegate.model).frame(minWidth: 860, minHeight: 640)
+            RootView().environmentObject(delegate.model).frame(minWidth: 860, minHeight: 600)
         }
         .windowStyle(.hiddenTitleBar)
-        .defaultSize(width: 1280, height: 800)
+        .defaultSize(width: 1360, height: 860)
         .commands {
             CommandGroup(after: .appInfo) { Button("更新を確かめる…") { delegate.model.updater.check(quiet: false) } }
             CommandGroup(replacing: .newItem) {
@@ -26,13 +26,11 @@ struct ClaudeMailApp: App {
             CommandGroup(before: .toolbar) {
                 Button("メール") { delegate.model.screen = .mail }.keyboardShortcut("1")
                 Button("カレンダー") { delegate.model.screen = .calendar }.keyboardShortcut("2")
+                Button("メールを検索") { delegate.model.focusSearch() }.keyboardShortcut("f")
             }
+            CommandGroup(replacing: .help) { Button("キー操作の一覧") { delegate.model.notice = Keys.help } }
             CommandMenu("Claude") {
-                Button("Claude に聞く／書き直しを頼む") {
-                    let model = delegate.model
-                    model.ask(model.selectedID.map(model.composing.contains) == true ? .rewrite : .summary)
-                }
-                .keyboardShortcut("j")
+                Button("Claude に頼む") { delegate.model.focusClaude() }.keyboardShortcut("j")
                 Button("返信を下書き") { delegate.model.ask(.reply) }.keyboardShortcut("r", modifiers: [.command, .shift])
             }
         }
@@ -47,6 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         SelfTest.prepare(model)
         model.start()
+        Keys.watch(model)
         if !SelfTest.isOn { model.updater.start() }
         SelfTest.run(model)
     }

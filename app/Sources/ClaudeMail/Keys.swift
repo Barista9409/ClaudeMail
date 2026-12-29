@@ -1,0 +1,48 @@
+import AppKit
+
+/// 文字を打っていないときに効く、1 文字のキー操作。Gmail と同じにしてある。
+@MainActor
+enum Keys {
+    static let help = AppModel.Notice(title: "キー操作の一覧", detail: """
+    ↑ ↓（K J）　前・次のメール
+    E　アーカイブ
+    delete（#）　ゴミ箱に入れる
+    S　スターを付ける・外す
+    R　返信　　A　全員に返信　　F　転送
+    C　メールを書く　　/　検索
+    ⌘Z　移動を元に戻す
+    ⌘J　Claude に頼む
+    ⌘⇧R　Claude が返信を下書き
+    ⌘↩　送信
+    Shift や ⌘ を押しながらクリック　まとめて選ぶ
+    """)
+
+    static func watch(_ model: AppModel) {
+        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            MainActor.assumeIsolated { handle(event, model) } ? nil : event
+        }
+    }
+
+    private static func handle(_ event: NSEvent, _ model: AppModel) -> Bool {
+        guard let window = event.window, window.identifier?.rawValue.contains("main") == true, window.attachedSheet == nil,
+              model.screen == .mail, !(window.firstResponder is NSText) else { return false }
+        let flags = event.modifierFlags.intersection([.command, .option, .control])
+        let letter = event.charactersIgnoringModifiers?.lowercased() ?? ""
+        if flags == .command, letter == "z", !event.modifierFlags.contains(.shift), let undo = model.lastUndo { undo(); model.toast = nil; return true }
+        guard flags.isEmpty else { return false }
+        switch (event.keyCode, letter) {
+        case (126, _), (_, "k"): model.step(-1)
+        case (125, _), (_, "j"): model.step(1)
+        case (51, _), (117, _), (_, "#"): model.move(model.targets, to: .trash)
+        case (_, "e"): model.move(model.targets, to: .archive)
+        case (_, "s"): if !model.targets.isEmpty { model.toggleStar(model.targets) }
+        case (_, "r"): model.startReply()
+        case (_, "a"): model.startReply(.replyAll)
+        case (_, "f"): model.startReply(.forward)
+        case (_, "c"): model.composeNew()
+        case (_, "/"): model.focusSearch()
+        default: return false
+        }
+        return true
+    }
+}

@@ -10,6 +10,9 @@ enum SelfTest {
 
     static var isOn: Bool { folder != nil }
 
+    /// 試験でつかむ場所。窓の左上からの位置。
+    static var spots: [String: CGRect] = [:]
+
     static func prepare(_ model: AppModel) {
         guard folder != nil else { return }
         let port = ProcessInfo.processInfo.environment["CLAUDEMAIL_FAKE_GOOGLE"] ?? "0"
@@ -41,10 +44,38 @@ enum SelfTest {
             await pause(1)
             shoot("read")
 
+            // 本物のマウスで、一覧から左のラベルへ引きずる。
+            let trip = ThreadKey(account: "hana@example.com", id: "trip")
+            await drag("mail", from: "row:trip", to: "folder:住まい")
+            await until { model.thread(trip) == nil && model.lastUndo != nil }
+            model.lastUndo?()
+            await until { model.thread(trip)?.labels.isSuperset(of: ["INBOX", "Label_2"]) == true }
+            precondition(model.thread(trip)?.labels.contains("Label_1") == false)
+            // 2 件をまとめてアーカイブし、アーカイブの一覧に出るのを見て、元に戻す。
+            model.click(trip, .command)
+            await pause(1)
+            shoot("bulk")
+            model.move(model.targets, to: .archive)
+            await until { model.lastUndo != nil && !model.visibleThreads.contains { $0.id == trip || $0.id == wallpaper } }
+            model.open(.archive)
+            await until { model.visibleThreads.count == 3 }
+            await pause(1)
+            shoot("archive")
+            model.lastUndo?()
+            model.open(.system("INBOX"))
+            await until { model.visibleThreads.contains { $0.id == wallpaper } && model.visibleThreads.contains { $0.id == trip } }
+            model.select(wallpaper)
+            await until { model.selected?.id == wallpaper }
+
             model.screen = .calendar
             await until { !model.calendar.events.isEmpty && !model.calendar.loading }
             await pause(1)
             shoot("week")
+            // 予定を 1 時間下へ引きずる。
+            if let old = model.calendar.events.first(where: { $0.title == "定例会議" }) {
+                await drag("event", from: "event:定例会議", to: "event:定例会議", down: 1)
+                await until { model.calendar.events.first { $0.title == "定例会議" }?.start == old.start.addingTimeInterval(3600) }
+            }
             model.calendar.mode = .month
             await pause(2)
             shoot("month")
@@ -78,6 +109,9 @@ enum SelfTest {
                 let range = (view.string as NSString).range(of: "家具の移動は、こちらで済ませておきます。")
                 view.insertText("家具は前日までに、こちらで動かしておきます。", replacementRange: range)
             }
+            main?.setContentSize(NSSize(width: 1920, height: 1080))
+            await pause(1)
+            shoot("display")
             main?.setContentSize(NSSize(width: 900, height: 780))
             await pause(1)
             shoot("narrow")
@@ -91,6 +125,16 @@ enum SelfTest {
             model.composeNew()
             await pause(1)
             shoot("new")
+            // 書きかけを保存し、下書きの一覧から開くと、すぐ続きを書ける。
+            let new = model.newKey!
+            model.edit(new) { $0.to = "club@example.org"; $0.subject = "新年会"; $0.draft = Draft(text: "少し遅れて行きます。") }
+            await until { model.saved[new] != nil }
+            model.open(.system("DRAFT"))
+            await until { model.visibleThreads.count == 1 }
+            model.select(model.visibleThreads[0].id)
+            await until { model.newKey == new }
+            model.discard(new)
+            await pause(1)
             mark("done")
         }
     }
@@ -113,6 +157,17 @@ enum SelfTest {
             FileHandle.standardError.write(Data("更新の失敗：\(updater.problem ?? "")\n".utf8))
             exit(4)
         }
+    }
+
+    private static func drag(_ name: String, from: String, to: String, down hours: CGFloat = 0) async {
+        NSApp.activate(ignoringOtherApps: true)
+        await until { spots[from] != nil && spots[to] != nil }
+        await pause(0.5)
+        guard let window = main, let screen = NSScreen.screens.first, let a = spots[from], let b = spots[to], let folder else { return }
+        let content = window.contentRect(forFrameRect: window.frame)
+        let (x, y) = (content.minX, screen.frame.height - content.maxY)
+        let line = "\(x + a.midX) \(y + a.midY) \(x + b.midX) \(y + b.midY + hours * a.height)"
+        try? Data(line.utf8).write(to: folder.appendingPathComponent("drag-\(name)"), options: .atomic)
     }
 
     private static func pause(_ seconds: Double) async { try? await Task.sleep(for: .seconds(seconds)) }
@@ -146,5 +201,12 @@ enum SelfTest {
         guard let view = window.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
         view.cacheDisplay(in: view.bounds, to: rep)
         try? rep.representation(using: .png, properties: [:])?.write(to: url)
+    }
+}
+
+extension View {
+    /// 自動テストのときだけ、場所を控える。
+    func testSpot(_ name: String) -> some View {
+        onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { if SelfTest.isOn { SelfTest.spots[name] = $0 } }
     }
 }

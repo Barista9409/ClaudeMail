@@ -62,14 +62,16 @@ public struct GmailAPI: Sendable {
         var q: [(String, String)] = [("maxResults", "40")]
         if let id = folder.labelID { q.append(("labelIds", id)) }
         if ["SPAM", "TRASH"].contains(folder.labelID) { q.append(("includeSpamTrash", "true")) }
-        if !query.isEmpty { q.append(("q", query)) }
+        let search = [folder == .archive ? "-in:inbox -in:sent -in:drafts -in:chats" : "", query].filter { !$0.isEmpty }.joined(separator: " ")
+        if !search.isEmpty { q.append(("q", search)) }
         if let page { q.append(("pageToken", page)) }
         let reply = try await session.json(Reply.self, url("threads", q))
         let threads = try await inOrder(reply.threads ?? []) { item -> MailThread? in
             if let old = known[item.id], old.historyID == item.historyId { return old }
             do { return try await summary(item.id) } catch let e as GoogleError where e.kind == .notFound { return nil }
         }
-        return Page(threads: threads.compactMap { $0 }, next: reply.nextPageToken)
+        // 検索はメール 1 通ごとに当たるので、やり取りの一部が受信トレイにあるものはここで外す。
+        return Page(threads: threads.compactMap { $0 }.filter { folder != .archive || folder.holds($0.labels) }, next: reply.nextPageToken)
     }
 
     private func summary(_ id: String) async throws -> MailThread {
@@ -151,7 +153,7 @@ public struct GmailAPI: Sendable {
 }
 
 /// 同時に 8 件までで処理し、元の順番で返す。
-func inOrder<T, R>(_ items: [T], _ work: @escaping (T) async throws -> R) async throws -> [R] {
+public func inOrder<T, R>(_ items: [T], _ work: @escaping (T) async throws -> R) async throws -> [R] {
     var results = [R?](repeating: nil, count: items.count)
     try await withThrowingTaskGroup(of: (Int, R).self) { group in
         var next = 0

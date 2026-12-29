@@ -33,6 +33,10 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <key>CFBundleDevelopmentRegion</key><string>ja</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
+<key>UTExportedTypeDeclarations</key><array><dict>
+<key>UTTypeIdentifier</key><string>io.github.barista9409.mailer.threads</string>
+<key>UTTypeConformsTo</key><array><string>public.data</string></array>
+</dict></array>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST

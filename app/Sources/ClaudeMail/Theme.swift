@@ -25,6 +25,8 @@ enum Theme {
 
 struct ActionStyle: ButtonStyle {
     var primary = false
+    /// 横幅いっぱいに広げる。
+    var wide = false
     @Environment(\.isEnabled) private var isEnabled
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -32,6 +34,7 @@ struct ActionStyle: ButtonStyle {
             .lineLimit(1)
             .fixedSize()
             .padding(.horizontal, 12)
+            .frame(maxWidth: wide ? .infinity : nil)
             .frame(height: 34)
             .foregroundStyle(primary ? Color.white : Theme.ink)
             .background(primary ? Theme.accent : Color.white, in: RoundedRectangle(cornerRadius: 8))

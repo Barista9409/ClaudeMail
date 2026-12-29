@@ -68,6 +68,7 @@ private struct AccountSettings: View {
                 .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.line))
             }
             AccountSetup()
+            Toggle("メールの中の外部の画像を、いつも表示する（開いたことが相手に伝わります）", isOn: $model.alwaysImages).font(.system(size: 13))
             Spacer(minLength: 0)
         }
         .padding(28).frame(maxWidth: .infinity, minHeight: 420, alignment: .topLeading)

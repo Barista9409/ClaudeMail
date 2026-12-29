@@ -5,9 +5,11 @@ import UniformTypeIdentifiers
 struct Composer: View {
     @EnvironmentObject var model: AppModel
     var key: ThreadKey
-    /// 新規のときは、画面いっぱいに広げる。
-    var tall: Bool
+    var isNew = false
+    /// メールの下に置くときの、本文の高さ。なければ、空いている所いっぱいに広げる。
+    var editorHeight: CGFloat?
     @State private var showCopies = false
+    @State private var showSubject = false
 
     private var mail: Outgoing { model.outgoing[key] ?? Outgoing(account: "") }
     private func field(_ path: WritableKeyPath<Outgoing, String>) -> Binding<String> {
@@ -19,7 +21,11 @@ struct Composer: View {
             head
             if model.pending[key] != nil {
                 HStack(spacing: 8) {
-                    Text("Claude の下書きが届きました。書きかけの文と置き換えますか？").font(.system(size: 13)).fixedSize(horizontal: false, vertical: true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Claude の下書きが届きました。書きかけの文と置き換えますか？").font(.system(size: 13, weight: .semibold))
+                        Text(model.pending[key] ?? "").font(.system(size: 12)).lineLimit(3).help(model.pending[key] ?? "")
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
                     Spacer()
                     Button("今の文を残す") { model.pending[key] = nil }.buttonStyle(ActionStyle())
                     Button("置き換える") { model.acceptPending(key) }.buttonStyle(ActionStyle(primary: true))
@@ -27,12 +33,15 @@ struct Composer: View {
                 .padding(10).background(Theme.marker.opacity(0.5))
             }
             DraftEditor(draft: Binding(get: { mail.draft }, set: { value in model.edit(key) { $0.draft = value } }))
-                .frame(minHeight: 120, maxHeight: tall ? .infinity : 200)
+                .frame(minHeight: 100, idealHeight: editorHeight, maxHeight: editorHeight ?? .infinity)
+                .layoutPriority(editorHeight == nil ? 0 : 1)
             extras
+            ClaudeBar(key: key, writing: true).padding(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12)).background(Theme.ground)
             line
             foot
         }
-        .background(Color.white, in: RoundedRectangle(cornerRadius: 12))
+        .background(Color.white)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(hex: 0xAEBBC5)))
         .padding(EdgeInsets(top: 4, leading: 20, bottom: 20, trailing: 20))
     }
@@ -53,20 +62,23 @@ struct Composer: View {
 
     @ViewBuilder private var head: some View {
         input("宛先", \.to) {
+            if !subject { Button("件名") { showSubject = true }.buttonStyle(.plain).foregroundStyle(Theme.accent) }
             if !copies { Button("Cc / Bcc") { showCopies = true }.buttonStyle(.plain).foregroundStyle(Theme.accent) }
             sender
-            if !tall { IconButton(title: "返信欄をたたむ（文は残ります）", icon: "chevron.down") { model.composing.remove(key) } }
+            if !isNew { IconButton(title: "返信欄をたたむ（文は残ります）", icon: "chevron.down") { model.composing.remove(key) } }
         }
         if copies {
             input("Cc", \.cc) { EmptyView() }
             input("Bcc", \.bcc) { EmptyView() }
         }
-        input("件名", \.subject) { EmptyView() }
+        if subject { input("件名", \.subject) { EmptyView() } }
     }
+    /// 返信の件名は、ふつう変えないので畳んでおく。
+    private var subject: Bool { showSubject || mail.threadID == nil || mail.inReplyTo.isEmpty }
     private var copies: Bool { showCopies || !mail.cc.isEmpty || !mail.bcc.isEmpty }
 
     @ViewBuilder private var sender: some View {
-        if tall, model.accounts.count > 1 {
+        if isNew, model.accounts.count > 1 {
             Menu("\(model.label(mail.account)) から") {
                 ForEach(model.accounts) { a in Button(a.email) { model.changeSender(key, to: a.email) } }
             }
@@ -95,7 +107,7 @@ struct Composer: View {
         }
         if !mail.quote.isEmpty {
             Toggle("元のメールを下に付ける", isOn: Binding(get: { mail.includeQuote }, set: { on in model.edit(key) { $0.includeQuote = on } }))
-                .font(.system(size: 12)).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.bottom, 8)
+                .font(.system(size: 12)).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.vertical, 8)
         }
     }
 

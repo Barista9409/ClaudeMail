@@ -53,6 +53,8 @@ final class GoogleTests: XCTestCase {
         XCTAssertEqual(inbox.threads[1].people(outgoing: false), "市立図書館, 本館")
         let found = try await gmail.list(.all, query: "図書館", page: nil)
         XCTAssertEqual(found.threads.map(\.threadID), ["news"])
+        let archive = try await gmail.list(.archive, query: "", page: nil)
+        XCTAssertEqual(archive.threads.map(\.subject), ["保険の更新のお知らせ"])
         let spam = try await gmail.list(.system("SPAM"), query: "", page: nil)
         XCTAssertEqual(spam.threads.count, 1)
 

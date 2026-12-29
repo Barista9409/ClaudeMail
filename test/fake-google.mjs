@@ -36,6 +36,7 @@ function personal() {
         html: "<html><head><style>p{color:#234}</style></head><body><h2>予約資料の準備ができました</h2><p>受け取り期限は<b>1月6日（水）</b>です。</p><table width=900><tr><td>休館日</td><td>12月30日&#12316;1月3日</td></tr></table><img src='https://tracker.example/x.png' width=200 height=80><p><a href='https://example.org/'>利用案内</a></p><script>document.body.innerHTML='だめ'</script></body></html>" })),
       thread("trip", message({ from: "旅の宿 <yado@example.net>", to, subject: "ご予約内容の確認", date: at(-2, 9, 30), labels: ["INBOX", "Label_2"], text: "2月の宿泊を承りました。\n\n詳しくは https://example.net/reserve をご覧ください。" })),
       thread("old", message({ from: "はな <hana@example.com>", to: "写真クラブ <club@example.org>", subject: "新年会の出欠", date: at(-3, 18, 0), labels: ["SENT"], text: "参加します。" })),
+      thread("insurance", message({ from: "あおぞら保険 <hoken@example.net>", to, subject: "保険の更新のお知らせ", date: at(-9, 10), labels: [], text: "更新の手続きは不要です。証券は郵送でお届けします。" })),
       thread("spam", message({ from: "懸賞事務局 <spam@example.net>", to, subject: "当選のお知らせ", date: at(-4), labels: ["SPAM", "UNREAD"], text: "おめでとうございます。" })),
     ],
     calendars: [["hana@example.com", "はな", "#0B5C7A", "owner", true], ["family@group.example", "家族", "#6B4FA0", "writer", true], ["holiday@example", "日本の祝日", "#2C7A4B", "reader", true]],
@@ -135,7 +136,8 @@ function gmail(req, url, raw, body, user, send, fail) {
       const want = q.getAll("labelIds"), text = q.get("q");
       let hit = user.threads.filter((t) => want.every((l) => labelsOf(t).has(l)));
       if (q.get("includeSpamTrash") !== "true") hit = hit.filter((t) => !labelsOf(t).has("SPAM") && !labelsOf(t).has("TRASH"));
-      if (text) hit = hit.filter((t) => JSON.stringify(t.messages.map((x) => [x.snippet, x.payload.headers])).includes(text));
+      if (text?.startsWith("-in:inbox -in:sent")) hit = hit.filter((t) => t.messages.some((x) => !["INBOX", "SENT", "DRAFT"].some((l) => x.labelIds.includes(l))));
+      else if (text) hit = hit.filter((t) => JSON.stringify(t.messages.map((x) => [x.snippet, x.payload.headers])).includes(text));
       return send(200, { threads: hit.map(({ id, historyId }) => ({ id, historyId, snippet: "" })), resultSizeEstimate: hit.length });
     }
     const t = user.threads.find((x) => x.id === p[1]);

@@ -65,8 +65,10 @@ private struct EventChip: View {
 
 private struct WeekView: View {
     @ObservedObject var calendar: CalendarModel
-    private let hour: CGFloat = 48
     private let gutter: CGFloat = 48
+    /// 窓が高いほど、1 時間を高くする。およそ 13 時間が一度に見える。
+    @State private var hour: CGFloat = 48
+    @State private var drag: (event: CalendarEvent, day: Date, days: Int, minutes: Int)?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -91,9 +93,10 @@ private struct WeekView: View {
                                     .offset(y: -8).frame(width: gutter, height: hour, alignment: .top).id(h)
                             }
                         }
-                        ForEach(calendar.days, id: \.self) { column($0) }
+                        ForEach(calendar.days, id: \.self) { day in column(day).zIndex(drag?.day == day ? 1 : 0) }
                     }
                 }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { hour = min(max($0 / 13, 44), 72) }
                 .onAppear { scroll.scrollTo(8, anchor: .top) }
             }
         }
@@ -114,9 +117,15 @@ private struct WeekView: View {
                 ForEach(slots, id: \.event.id) { slot in
                     let top = y(slot.event.start, day), height = max(y(slot.event.end, day) - top, hour / 2)
                     let width = (geo.size.width - 4) / CGFloat(slot.columns)
-                    EventChip(calendar: calendar, event: slot.event, lines: height < 36 ? 1 : height < 60 ? 2 : 3)
+                    let moving = drag?.event.id == slot.event.id && drag?.day == day
+                    let by = moving ? CGSize(width: CGFloat(drag!.days) * geo.size.width, height: CGFloat(drag!.minutes) / 60 * hour) : .zero
+                    EventChip(calendar: calendar, event: moving ? moved(slot.event) : slot.event, lines: height < 36 ? 1 : height < 60 ? 2 : 3)
                         .frame(width: max(width - 2, 8), height: height - 2)
-                        .offset(x: 2 + width * CGFloat(slot.column), y: top + 1)
+                        .shadow(color: .black.opacity(moving ? 0.25 : 0), radius: 6, y: 3)
+                        .testSpot("event:\(slot.event.title)")
+                        .offset(x: 2 + width * CGFloat(slot.column) + by.width, y: top + 1 + by.height)
+                        .zIndex(moving ? 1 : 0)
+                        .highPriorityGesture(move(slot.event, day, geo.size.width), including: calendar.canMove(slot.event) ? .all : .subviews)
                 }
                 if calendar.math.isDateInToday(day) {
                     TimelineView(.everyMinute) { time in
@@ -127,7 +136,26 @@ private struct WeekView: View {
         }
         .frame(height: hour * 24).frame(maxWidth: .infinity)
         .overlay(alignment: .leading) { Rectangle().fill(Theme.line).frame(width: 1) }
-        .clipped()
+    }
+
+    /// 予定をつかんで、15 分きざみで日時を動かす。
+    private func move(_ event: CalendarEvent, _ day: Date, _ width: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 5, coordinateSpace: .global)
+            .onChanged { v in
+                let column = calendar.days.firstIndex(of: day) ?? 0
+                let days = min(max(Int((v.translation.width / width).rounded()), -column), 6 - column)
+                drag = (event, day, days, Int((v.translation.height / hour * 4).rounded()) * 15)
+            }
+            .onEnded { _ in
+                if let d = drag { calendar.shift(d.event, days: d.days, minutes: d.minutes) }
+                drag = nil
+            }
+    }
+    private func moved(_ event: CalendarEvent) -> CalendarEvent {
+        var e = event
+        let by = Double(drag?.minutes ?? 0) * 60
+        (e.start, e.end) = (e.start.addingTimeInterval(by), e.end.addingTimeInterval(by))
+        return e
     }
 
     private func y(_ date: Date, _ day: Date) -> CGFloat { min(max(CGFloat(date.timeIntervalSince(day) / 3600), 0), 24) * hour }

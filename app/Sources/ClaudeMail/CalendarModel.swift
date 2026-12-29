@@ -32,6 +32,7 @@ final class CalendarModel: ObservableObject {
     @Published private var shown: [String: Bool] = UserDefaults.standard.dictionary(forKey: "calendars") as? [String: Bool] ?? [:]
 
     var report: (String, Error) -> Void = { _, _ in }
+    var say: (String, @escaping () -> Void) -> Void = { _, _ in }
     private var apis: [String: CalendarAPI] = [:]
     private var generation = 0
     let math: Calendar = {
@@ -120,9 +121,33 @@ final class CalendarModel: ObservableObject {
     }
 
     func edit(_ e: CalendarEvent) {
-        form = Form(old: e, title: e.title, allDay: e.allDay, start: e.start,
+        form = filled(e)
+    }
+    private func filled(_ e: CalendarEvent) -> Form {
+        Form(old: e, title: e.title, allDay: e.allDay, start: e.start,
                     end: e.allDay ? math.date(byAdding: .day, value: -1, to: e.end)! : e.end,
                     place: e.place, note: HTMLText.plain(e.note.replacingOccurrences(of: "\n", with: "<br>")), calendar: e.calendar)
+    }
+
+    func canMove(_ e: CalendarEvent) -> Bool { calendar(e.calendar)?.canEdit == true && !isBanner(e) }
+
+    /// ドラッグで日時を動かす。繰り返しと、参加者がいる予定は、範囲や知らせ方を選べるよう入力画面を開く。
+    func shift(_ e: CalendarEvent, days: Int, minutes: Int) {
+        guard days != 0 || minutes != 0, let day = math.date(byAdding: .day, value: days, to: e.start) else { return }
+        var f = filled(e)
+        f.start = day.addingTimeInterval(Double(minutes) * 60)
+        f.end = f.start.addingTimeInterval(e.end.timeIntervalSince(e.start))
+        guard e.seriesID == nil, e.guests.isEmpty else { form = f; return }
+        var moved = e
+        (moved.start, moved.end) = (f.start, f.end)
+        if let i = events.firstIndex(of: e) { events[i] = moved }
+        save(f)
+        say("「\(e.title)」を \(Dates.point(f.start)) に動かしました") { [weak self] in
+            guard let self else { return }
+            f.old = moved
+            (f.start, f.end) = (e.start, e.end)
+            self.save(f)
+        }
     }
 
     func save(_ f: Form) {
@@ -158,7 +183,7 @@ final class CalendarModel: ObservableObject {
             } catch {
                 problem = nil
                 formError = error.localizedDescription
-                if form == nil { report(failure, error) }
+                if form == nil { report(failure, error); reload() }
             }
         }
     }

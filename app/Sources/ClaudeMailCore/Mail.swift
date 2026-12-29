@@ -38,7 +38,7 @@ public struct MailMessage: Identifiable, Equatable {
     public var isDraft: Bool { labels.contains("DRAFT") }
 }
 
-public struct ThreadKey: Hashable {
+public struct ThreadKey: Hashable, Codable, Sendable {
     public var account: String
     public var id: String
     public init(account: String, id: String) { self.account = account; self.id = id }
@@ -95,21 +95,24 @@ public struct MailThread: Identifiable, Equatable {
 public enum Folder: Hashable {
     case system(String)
     case all
+    /// 受信トレイにない、受け取ったメール。Gmail に「アーカイブ」というラベルはない。
+    case archive
     case label(account: String, id: String, name: String)
 
-    public static let main: [Folder] = [.system("INBOX"), .system("STARRED"), .system("IMPORTANT"), .system("SENT"), .system("DRAFT"), .all, .system("SPAM"), .system("TRASH")]
+    public static let main: [Folder] = [.system("INBOX"), .system("STARRED"), .system("IMPORTANT"), .system("DRAFT"), .system("SENT"), .archive, .all, .system("SPAM"), .system("TRASH")]
     public static let categories: [Folder] = ["CATEGORY_SOCIAL", "CATEGORY_PROMOTIONS", "CATEGORY_UPDATES", "CATEGORY_FORUMS"].map(Folder.system)
 
     public var labelID: String? {
         switch self {
         case .system(let id): id
         case .label(_, let id, _): id
-        case .all: nil
+        case .all, .archive: nil
         }
     }
     public var name: String {
         switch self {
         case .all: return "すべてのメール"
+        case .archive: return "アーカイブ"
         case .label(_, _, let name): return name
         case .system(let id):
             return ["INBOX": "受信トレイ", "STARRED": "スター付き", "IMPORTANT": "重要", "SENT": "送信済み", "DRAFT": "下書き", "SPAM": "迷惑メール",
