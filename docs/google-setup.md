@@ -27,7 +27,7 @@ ClaudeMail が Gmail とカレンダーを読み書きするための「接続�
 | ロゴ | **入れない**（入れると審査が必要になる） |
 | ホームページ | `https://github.com/Barista9409/ClaudeMail` |
 | プライバシーポリシー | `https://github.com/Barista9409/ClaudeMail/blob/HEAD/docs/privacy.md` |
-| 利用規約 | 空のまま |
+| 利用規約 | `https://github.com/Barista9409/ClaudeMail/blob/HEAD/docs/terms.md` |
 | 承認済みドメイン | `github.com` |
 | デベロッパーの連絡先 | 自分のメールアドレス |
 
