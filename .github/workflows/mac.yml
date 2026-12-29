@@ -1,7 +1,7 @@
 name: Mac アプリ
 on:
   push:
-    paths: ["app/**", "extension/**", "scripts/**", ".github/workflows/mac.yml"]
+    paths: ["app/**", "extension/**", "scripts/**", "test/**", ".github/workflows/mac.yml"]
   workflow_dispatch:
 permissions:
   contents: read

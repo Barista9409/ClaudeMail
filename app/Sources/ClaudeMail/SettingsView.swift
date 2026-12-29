@@ -2,6 +2,106 @@ import AppKit
 import SwiftUI
 
 struct SettingsView: View {
+    var body: some View {
+        TabView {
+            AccountSettings().tabItem { Label("アカウント", systemImage: "person.crop.circle") }
+            ClaudeSettings().tabItem { Label("Claude", systemImage: "bubble.left") }
+        }
+        .foregroundStyle(Theme.ink)
+        .frame(width: 720)
+        .background(Theme.ground)
+        .preferredColorScheme(.light)
+    }
+}
+
+/// クライアントのファイルを選び、ログインするまで。最初の案内と設定で使う。
+struct AccountSetup: View {
+    @EnvironmentObject var model: AppModel
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if model.vault.client == nil {
+                Text("最初の 1 回だけ、Google Cloud で自分用の接続の準備が要ります（10 分ほど）。").font(.system(size: 13)).fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 8) {
+                    Button("手順を見る") { NSWorkspace.shared.open(URL(string: "https://github.com/Barista9409/ClaudeMail/blob/HEAD/docs/google-setup.md")!) }.buttonStyle(ActionStyle())
+                    Button("ダウンロードした JSON を選ぶ") { choose() }.buttonStyle(ActionStyle(primary: true))
+                }
+            } else {
+                HStack(spacing: 8) {
+                    Button(model.accounts.isEmpty ? "Google でログイン" : "アカウントを追加") { model.addAccount() }
+                        .buttonStyle(ActionStyle(primary: true)).disabled(model.signingIn)
+                    if model.signingIn {
+                        ProgressView().controlSize(.small)
+                        Text("ブラウザーで許可してください").font(.system(size: 12)).foregroundStyle(Theme.sub)
+                        Button("やめる") { model.cancelSignIn() }.buttonStyle(ActionStyle())
+                    } else {
+                        Button("接続のファイルを選び直す") { choose() }.buttonStyle(ActionStyle())
+                    }
+                }
+                Text("「このアプリは Google で確認されていません」と出たら、「詳細」→「ClaudeMail（安全ではないページ）に移動」を押し、すべての項目にチェックを入れてください。")
+                    .font(.system(size: 12)).foregroundStyle(Theme.sub).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+    private func choose() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json]
+        panel.message = "Google Cloud からダウンロードした client_secret_….json を選んでください"
+        if panel.runModal() == .OK, let url = panel.url { model.importClient(url) }
+    }
+}
+
+private struct AccountSettings: View {
+    @EnvironmentObject var model: AppModel
+    @State private var removing: Account?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text("Google アカウント").font(.system(size: 22, weight: .bold))
+            if !model.accounts.isEmpty {
+                VStack(spacing: 0) {
+                    ForEach(model.accounts) { a in
+                        AccountRow(account: a) { removing = a }
+                        if a.id != model.accounts.last?.id { Divider() }
+                    }
+                }
+                .background(Color.white, in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.line))
+            }
+            AccountSetup()
+            Spacer(minLength: 0)
+        }
+        .padding(28).frame(maxWidth: .infinity, minHeight: 420, alignment: .topLeading)
+        .alert("\(removing?.email ?? "") を外しますか？", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { a in
+            Button("外す", role: .destructive) { model.removeAccount(a.email) }
+            Button("やめる", role: .cancel) {}
+        } message: { _ in Text("この Mac からログイン情報を消します。Gmail のメールや予定は消えません。") }
+    }
+}
+
+private struct AccountRow: View {
+    @EnvironmentObject var model: AppModel
+    var account: Account
+    var remove: () -> Void
+    @State private var label = ""
+    var body: some View {
+        HStack(spacing: 12) {
+            AccountDot(account: account, size: 14)
+            VStack(alignment: .leading, spacing: 3) {
+                TextField("呼び名", text: $label).textFieldStyle(.roundedBorder).frame(width: 220).onSubmit { model.rename(account.email, to: label) }
+                Text(model.errors[account.email]?.message ?? account.email).font(.system(size: 12)).foregroundStyle(Theme.sub)
+            }
+            Spacer()
+            if label != account.label { Button("呼び名を保存") { model.rename(account.email, to: label) }.buttonStyle(ActionStyle()) }
+            if model.errors[account.email]?.kind == .signInAgain { Button("ログインし直す") { model.addAccount() }.buttonStyle(ActionStyle(primary: true)) }
+            Button("外す", action: remove).buttonStyle(ActionStyle())
+        }
+        .padding(.horizontal, 18).padding(.vertical, 12)
+        .onAppear { label = account.label }
+        .onChange(of: account.label) { label = account.label }
+    }
+}
+
+private struct ClaudeSettings: View {
     @EnvironmentObject var model: AppModel
     @State private var claudeFound = false
     @State private var seen: Date?
@@ -28,14 +128,11 @@ struct SettingsView: View {
                     Button("ファイルを選ぶ") { chooseKnowledge() }.buttonStyle(ActionStyle())
                 }
             }
-            Text("送信、削除、転送はできません。いつもあなたが操作します。").font(.system(size: 13)).foregroundStyle(Theme.sub)
+            Text("Claude は、送信、削除、転送、カレンダーの操作はできません。いつもあなたが操作します。").font(.system(size: 13)).foregroundStyle(Theme.sub)
             Toggle("拡張機能を使わず、本文を指示に入れて渡す", isOn: $model.alwaysInline).font(.system(size: 13))
         }
-        .foregroundStyle(Theme.ink)
         .padding(28)
-        .frame(width: 720, alignment: .leading)
-        .background(Theme.ground)
-        .preferredColorScheme(.light)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
         .onAppear(perform: refresh)
         .onReceive(Timer.publish(every: 2, on: .main, in: .common).autoconnect()) { _ in refresh() }
     }

@@ -6,11 +6,19 @@ struct ClaudeMailApp: App {
 
     var body: some Scene {
         Window("ClaudeMail", id: "main") {
-            RootView().environmentObject(delegate.model).frame(minWidth: 800, minHeight: 640)
+            RootView().environmentObject(delegate.model).frame(minWidth: 860, minHeight: 640)
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1280, height: 800)
         .commands {
+            CommandGroup(replacing: .newItem) {
+                Button("メールを書く") { delegate.model.composeNew() }.keyboardShortcut("n")
+                Button("新しいメールを確かめる") { delegate.model.refresh(quiet: false) }.keyboardShortcut("r")
+            }
+            CommandGroup(before: .toolbar) {
+                Button("メール") { delegate.model.screen = .mail }.keyboardShortcut("1")
+                Button("カレンダー") { delegate.model.screen = .calendar }.keyboardShortcut("2")
+            }
             CommandMenu("Claude") {
                 Button("Claude に聞く／書き直しを頼む") {
                     let model = delegate.model
@@ -29,9 +37,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = AppModel()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        SelfTest.prepare(model)
         model.start()
-        SelfTest.startIfAsked(model)
+        SelfTest.run(model)
     }
     func applicationWillTerminate(_ notification: Notification) { model.stop() }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard model.hasUnfinished else { return .terminateNow }
+        Task {
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask { await self.model.finish() }
+                group.addTask { try? await Task.sleep(for: .seconds(15)) }
+                await group.next()
+                group.cancelAll()
+            }
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 }

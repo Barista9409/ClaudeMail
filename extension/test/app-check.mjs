@@ -1,6 +1,18 @@
 // 動いている ClaudeMail.app に、拡張機能からつなぐ（scripts/check-app.sh から呼ばれる）。
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { connect } from "./client.mjs";
+
+const [shots, google] = process.argv.slice(2);
+async function until(name) {
+  for (let i = 0; i < 400; i++) {
+    if (existsSync(`${shots}/${name}`)) return;
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  throw new Error(`アプリが「${name}」まで進みませんでした`);
+}
+
+await until("ready");
 
 const { client, tool } = await connect();
 const handoff_id = "TESTTEST";
@@ -20,8 +32,20 @@ const body = [
 const written = await tool("write_reply_draft", { handoff_id, body });
 assert.match(written.text, /下書きを入れました/);
 // 画面の操作役が 3 行目を直した後は、勝手に置き換わらない。
-await new Promise((r) => setTimeout(r, 4000));
+await until("edited");
 assert.match((await tool("write_reply_draft", { handoff_id, body: "別の文" })).text, /確認しています/);
 assert.equal((await tool("read_mail", { handoff_id: "XXXXXXXX" })).isError, true);
 await client.close();
+
+// アプリが送ったメールと、作った予定を確かめる。
+await until("done");
+const [user] = await (await fetch(`${google}/debug`)).json();
+assert.equal(user.sent.length, 1);
+assert.equal(user.drafts.length, 0);
+const sent = user.threads.find((t) => t.id === "wallpaper").messages.at(-1);
+const text = Buffer.from(sent.payload.parts[0].body.data, "base64url").toString();
+assert.match(text, /家具は前日までに、こちらで動かしておきます。/);
+assert.doesNotMatch(text, /別の文/);
+assert.match(text, /> いつもお世話になっております/);
+assert.equal(user.events["hana@example.com"].at(-1).summary, "試験の予定");
 console.log("アプリと拡張機能の連携：OK");

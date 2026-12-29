@@ -1,50 +1,126 @@
 import AppKit
+import ClaudeMailCore
 import SwiftUI
 
-/// 自動テスト用。環境変数があるときだけ、決まった番号でメールを渡し、画面を画像に残す。
+/// 自動テスト用。環境変数があるときだけ、手元の偽 Google につなぎ、決まった操作をして画面を画像に残す。
+/// 本物の Google と Keychain には触らない。
 @MainActor
 enum SelfTest {
-    static func startIfAsked(_ model: AppModel) {
-        guard let folder = ProcessInfo.processInfo.environment["CLAUDEMAIL_SELFTEST"] else { return }
-        let dir = URL(fileURLWithPath: folder)
-        _ = model.handOff("wallpaper", id: "TESTTEST")
+    private static var folder: URL? { ProcessInfo.processInfo.environment["CLAUDEMAIL_SELFTEST"].map { URL(fileURLWithPath: $0) } }
+
+    static func prepare(_ model: AppModel) {
+        guard folder != nil else { return }
+        let port = ProcessInfo.processInfo.environment["CLAUDEMAIL_FAKE_GOOGLE"] ?? "0"
+        model.useTestServer(URL(string: "http://127.0.0.1:\(port)")!)
+    }
+
+    static func run(_ model: AppModel) {
+        guard folder != nil else { return }
         Task {
-            try? await Task.sleep(for: .seconds(2))
+            await pause(2)
             main?.setContentSize(NSSize(width: 1280, height: 800))
-            try? await Task.sleep(for: .seconds(1))
-            save(main, to: dir.appendingPathComponent("read.png"))
-            let settings = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 640), styleMask: [.titled], backing: .buffered, defer: false)
-            settings.isReleasedWhenClosed = false
-            settings.contentView = NSHostingView(rootView: SettingsView().environmentObject(model))
-            settings.orderFront(nil)
-            try? await Task.sleep(for: .seconds(1))
-            save(settings, to: dir.appendingPathComponent("settings.png"))
-            settings.close()
-            while model.draft("wallpaper").text.isEmpty { try? await Task.sleep(for: .milliseconds(200)) }
-            try? await Task.sleep(for: .seconds(1))
-            save(main, to: dir.appendingPathComponent("draft.png"))
-            // 人が 3 行目を打ち直したのと同じ操作をする。
-            if let view = find(NSTextView.self, in: main?.contentView) {
+            await pause(1)
+            shoot("welcome")
+            for count in 1...2 {
+                model.addAccount()
+                await until { model.accounts.count == count && !model.signingIn }
+            }
+            model.rename("hana@example.com", to: "個人")
+            model.rename("hana@work.example", to: "仕事")
+            let news = ThreadKey(account: "hana@example.com", id: "news")
+            let wallpaper = ThreadKey(account: "hana@example.com", id: "wallpaper")
+            await until { model.visibleThreads.count >= 5 }
+            model.select(news)
+            await pause(3)
+            shoot("html")
+            model.select(wallpaper)
+            await until { model.selected?.id == wallpaper && model.selected?.unread == false }
+            await pause(1)
+            shoot("read")
+
+            model.screen = .calendar
+            await until { !model.calendar.events.isEmpty && !model.calendar.loading }
+            await pause(1)
+            shoot("week")
+            model.calendar.mode = .month
+            await pause(2)
+            shoot("month")
+            if let e = model.calendar.events.first(where: { $0.title == "ピアノ" }) { model.calendar.edit(e) }
+            await pause(1)
+            shoot("event", window: main?.attachedSheet)
+            // 予定を作って保存する。
+            var form = CalendarModel.Form(start: Date(), end: Date().addingTimeInterval(3600), calendar: "hana@example.com/hana@example.com")
+            form.title = "試験の予定"
+            model.calendar.save(form)
+            await until { model.calendar.events.contains { $0.title == "試験の予定" } }
+            model.screen = .mail
+
+            for (name, view) in [("accounts", AnyView(SettingsView()))] {
+                let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 640), styleMask: [.titled], backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                window.contentView = NSHostingView(rootView: view.environmentObject(model))
+                window.orderFront(nil)
+                await pause(1)
+                shoot(name, window: window)
+                window.close()
+            }
+
+            _ = model.handOff(wallpaper, id: "TESTTEST")
+            mark("ready")
+            await until { model.outgoing[wallpaper] != nil }
+            await pause(1)
+            shoot("draft")
+            // 人が 1 行を打ち直したのと同じ操作をする。
+            if let view = find(in: main?.contentView) {
                 let range = (view.string as NSString).range(of: "家具の移動は、こちらで済ませておきます。")
                 view.insertText("家具は前日までに、こちらで動かしておきます。", replacementRange: range)
             }
             main?.setContentSize(NSSize(width: 900, height: 780))
-            try? await Task.sleep(for: .seconds(1))
-            save(main, to: dir.appendingPathComponent("edited-narrow.png"))
+            await pause(1)
+            shoot("narrow")
+            mark("edited")
+            await until { model.pending[wallpaper] != nil }
+            model.pending[wallpaper] = nil
+            await until { model.saved[wallpaper] != nil }
+            model.send(wallpaper)
+            await until { model.sending.isEmpty && model.outgoing[wallpaper] == nil }
+            main?.setContentSize(NSSize(width: 1280, height: 800))
+            model.composeNew()
+            await pause(1)
+            shoot("new")
+            mark("done")
         }
     }
 
+    private static func pause(_ seconds: Double) async { try? await Task.sleep(for: .seconds(seconds)) }
+    private static func until(_ ready: () -> Bool, line: Int = #line) async {
+        for _ in 0..<100 { if ready() { return }; await pause(0.2) }
+        FileHandle.standardError.write(Data("時間切れ：SelfTest.swift の \(line) 行目\n".utf8))
+        shoot("timeout-\(line)")
+        exit(3)
+    }
+    private static func mark(_ name: String) { try? Data().write(to: folder!.appendingPathComponent(name)) }
+
     private static var main: NSWindow? { NSApp.windows.first { $0.identifier?.rawValue.contains("main") == true } }
 
-    private static func find<T: NSView>(_ type: T.Type, in view: NSView?) -> T? {
+    private static func find(in view: NSView?) -> NSTextView? {
         guard let view else { return nil }
-        if let hit = view as? T, (hit as? NSTextView)?.isFieldEditor != true { return hit }
-        for child in view.subviews { if let hit = find(type, in: child) { return hit } }
+        if let hit = view as? NSTextView, !hit.isFieldEditor { return hit }
+        for child in view.subviews { if let hit = find(in: child) { return hit } }
         return nil
     }
 
-    private static func save(_ window: NSWindow?, to url: URL) {
-        guard let view = window?.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+    private static func shoot(_ name: String, window: NSWindow? = main) {
+        guard let window, let folder else { return }
+        let url = folder.appendingPathComponent("\(name).png")
+        // 画面そのものを撮る（メール本文の WebView も写る）。許可がなければ、アプリの中で描く。
+        let tool = Process()
+        tool.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        tool.arguments = ["-x", "-o", "-l", "\(window.windowNumber)", url.path]
+        try? tool.run()
+        tool.waitUntilExit()
+        if FileManager.default.fileExists(atPath: url.path) { return }
+        guard let view = window.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
         view.cacheDisplay(in: view.bounds, to: rep)
         try? rep.representation(using: .png, properties: [:])?.write(to: url)
     }

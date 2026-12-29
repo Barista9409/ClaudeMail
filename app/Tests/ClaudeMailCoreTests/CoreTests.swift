@@ -51,22 +51,29 @@ final class DraftTests: XCTestCase {
     }
 }
 
+func sample(_ body: String = "本文", id: String = "1") -> MailThread {
+    MailThread(account: "me@example.com", threadID: id, historyID: "1", snippet: "", messages: [
+        MailMessage(id: "m\(id)", from: MailAddress(name: "A", email: "a@example.com"), to: "me@example.com, \"田中, 花\" <b@example.com>", cc: "", bcc: "", replyTo: "",
+                    subject: "件名", date: Date(timeIntervalSince1970: 0), labels: ["INBOX"], messageID: "<x@example.com>", references: "", text: body, html: nil, attachments: [], inlineImages: []),
+    ])
+}
+
 final class HandoffTests: XCTestCase {
     func testExpiryAndSeparation() {
         var h = Handoffs()
         let start = Date()
-        let a = h.issue(threadID: "a", now: start)
-        let b = h.issue(threadID: "b", now: start)
-        XCTAssertEqual(h.threadID(for: a.lowercased(), now: start), "a")
-        XCTAssertEqual(h.threadID(for: b, now: start), "b")
-        XCTAssertNil(h.threadID(for: "XXXXXXXX", now: start))
-        XCTAssertNil(h.threadID(for: a, now: start.addingTimeInterval(Handoffs.lifetime + 1)))
+        let (one, two) = (ThreadKey(account: "x", id: "a"), ThreadKey(account: "y", id: "a"))
+        let a = h.issue(one, now: start)
+        let b = h.issue(two, now: start)
+        XCTAssertEqual(h.thread(for: a.lowercased(), now: start), one)
+        XCTAssertEqual(h.thread(for: b, now: start), two)
+        XCTAssertNil(h.thread(for: "XXXXXXXX", now: start))
+        XCTAssertNil(h.thread(for: a, now: start.addingTimeInterval(Handoffs.lifetime + 1)))
     }
 }
 
 final class RequestTests: XCTestCase {
-    private let thread = MailThread(id: "1", account: "個人", subject: "件名", shortDate: "", unread: false,
-                                    messages: [MailMessage(from: "A", to: "B", date: "今日", body: String(repeating: "あ", count: 20_000))])
+    private let thread = sample(String(repeating: "あ", count: 20_000))
 
     func testLinkRoundTrip() {
         let prompt = "日程 & 費用=#1? +α"
@@ -85,9 +92,7 @@ final class RequestTests: XCTestCase {
 private struct FakeBackend: BridgeBackend {
     func readMail(handoffID: String) throws -> ReadMailResult {
         guard handoffID == "GOOD" else { throw BridgeError.unknownHandoff }
-        return ReadMailResult(thread: MailThread(id: "1", account: "個人", subject: "件名", shortDate: "", unread: false,
-                                                 messages: [MailMessage(from: "A", to: "B", date: "今日", body: "本文")]),
-                              knowledge: "メモ", draft: "")
+        return ReadMailResult(thread: sample(), knowledge: "メモ", draft: "")
     }
     func writeReplyDraft(handoffID: String, body: String) throws -> WriteStatus { .inserted }
 }

@@ -19,14 +19,8 @@ enum Theme {
     static let marker = Color(hex: 0xFFF1A8)
     static let ok = Color(hex: 0x2C7A4B)
 
-    static let accounts = ["個人", "仕事", "家のこと"]
-    static func account(_ name: String) -> Color {
-        switch name {
-        case "仕事": Color(hex: 0xB4540A)
-        case "家のこと": Color(hex: 0x6B4FA0)
-        default: accent
-        }
-    }
+    static let accountColors: [UInt32] = [0x0B5C7A, 0xB4540A, 0x6B4FA0, 0x2C7A4B, 0xA8325E, 0x5B6B1F]
+    static func account(_ a: Account?) -> Color { Color(hex: accountColors[(a?.color ?? 0) % accountColors.count]) }
 }
 
 struct ActionStyle: ButtonStyle {
@@ -65,10 +59,23 @@ struct ActionLabel: View {
 }
 
 struct AccountDot: View {
-    var name: String
+    var account: Account?
     var size: CGFloat = 10
     var body: some View {
-        RoundedRectangle(cornerRadius: 3).fill(Theme.account(name)).frame(width: size, height: size)
-            .accessibilityLabel("アカウント：\(name)")
+        RoundedRectangle(cornerRadius: 3).fill(Theme.account(account)).frame(width: size, height: size)
+            .accessibilityLabel("アカウント：\(account?.label ?? "")")
+    }
+}
+
+/// 小さな絵だけのボタン。
+struct IconButton: View {
+    var title: String
+    var icon: String
+    var action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: icon).font(.system(size: 14)).frame(width: 32, height: 32).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).help(title).accessibilityLabel(title)
     }
 }
