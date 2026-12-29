@@ -22,9 +22,8 @@ protocol VaultStore {
 }
 
 struct KeychainStore: VaultStore {
-    private let query: [CFString: Any] = [
-        kSecClass: kSecClassGenericPassword, kSecAttrService: "io.github.barista9409.mailer", kSecAttrAccount: "google",
-    ]
+    var service = "io.github.barista9409.mailer"
+    private var query: [CFString: Any] { [kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecAttrAccount: "google"] }
 
     func load() throws -> Vault {
         var item: CFTypeRef?
@@ -41,6 +40,14 @@ struct KeychainStore: VaultStore {
             status = SecItemAdd(query.merging([kSecValueData: data, kSecAttrLabel: "ClaudeMail の Google ログイン"]) { $1 } as CFDictionary, nil)
         }
         guard status == errSecSuccess else { throw Self.error(status) }
+    }
+
+    /// 消して作り直し、この版を持ち主にする。
+    func replace(_ vault: Vault) throws {
+        let status = SecItemDelete(query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else { throw Self.error(status) }
+        guard vault != Vault() else { return }
+        try save(vault)
     }
 
     private static func error(_ status: OSStatus) -> GoogleError {

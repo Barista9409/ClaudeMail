@@ -2,7 +2,7 @@
 # Mac で ClaudeMail.app と ClaudeMail.dmg を作る（出力先は app/dist）。
 set -euo pipefail
 cd "$(dirname "$0")/.."
-VERSION="0.2.0"
+VERSION=$(cat VERSION)
 
 (cd extension && npm ci && npm run pack)
 (cd app && swift build -c release --arch arm64)
@@ -38,6 +38,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 PLIST
 codesign --force --sign - "$APP"
 codesign --verify --strict "$APP"
+
+ditto -c -k --keepParent "$APP" app/dist/ClaudeMail.zip
 
 STAGE=$(mktemp -d)
 cp -R "$APP" "$STAGE/"

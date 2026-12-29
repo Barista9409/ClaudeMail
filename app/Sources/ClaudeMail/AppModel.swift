@@ -67,6 +67,7 @@ final class AppModel: ObservableObject {
     private var poll: Timer?
     private var generation = 0
     let calendar = CalendarModel()
+    let updater = Updater()
 
     static let folderURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("ClaudeMail", isDirectory: true)
@@ -102,6 +103,8 @@ final class AppModel: ObservableObject {
         calendar.report = { [weak self] in self?.fail($0, $1) }
         do { vault = try store.load() } catch { fail("Google のログイン情報を読めませんでした", error) }
         accountsChanged()
+        updater.prepare = { [weak self] in await self?.finish() }
+        updater.vault = { [weak self] in self?.vault ?? Vault() }
         poll = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refresh(quiet: true) }
         }

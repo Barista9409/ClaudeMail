@@ -1,6 +1,13 @@
 import SwiftUI
 
 @main
+enum Main {
+    static func main() {
+        LoginHandover.runIfAsked()
+        ClaudeMailApp.main()
+    }
+}
+
 struct ClaudeMailApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
 
@@ -11,6 +18,7 @@ struct ClaudeMailApp: App {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1280, height: 800)
         .commands {
+            CommandGroup(after: .appInfo) { Button("更新を確かめる…") { delegate.model.updater.check(quiet: false) } }
             CommandGroup(replacing: .newItem) {
                 Button("メールを書く") { delegate.model.composeNew() }.keyboardShortcut("n")
                 Button("新しいメールを確かめる") { delegate.model.refresh(quiet: false) }.keyboardShortcut("r")
@@ -39,6 +47,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         SelfTest.prepare(model)
         model.start()
+        if !SelfTest.isOn { model.updater.start() }
         SelfTest.run(model)
     }
     func applicationWillTerminate(_ notification: Notification) { model.stop() }

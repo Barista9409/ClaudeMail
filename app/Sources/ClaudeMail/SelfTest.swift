@@ -8,6 +8,8 @@ import SwiftUI
 enum SelfTest {
     private static var folder: URL? { ProcessInfo.processInfo.environment["CLAUDEMAIL_SELFTEST"].map { URL(fileURLWithPath: $0) } }
 
+    static var isOn: Bool { folder != nil }
+
     static func prepare(_ model: AppModel) {
         guard folder != nil else { return }
         let port = ProcessInfo.processInfo.environment["CLAUDEMAIL_FAKE_GOOGLE"] ?? "0"
@@ -16,6 +18,7 @@ enum SelfTest {
 
     static func run(_ model: AppModel) {
         guard folder != nil else { return }
+        if let port = ProcessInfo.processInfo.environment["CLAUDEMAIL_FAKE_UPDATE"] { return update(model, port) }
         Task {
             await pause(2)
             main?.setContentSize(NSSize(width: 1280, height: 800))
@@ -89,6 +92,26 @@ enum SelfTest {
             await pause(1)
             shoot("new")
             mark("done")
+        }
+    }
+
+    /// 更新の通し試験。試験用の名前でキーチェーンに書き、入れ替えた版に引き継ぐ。
+    private static func update(_ model: AppModel, _ port: String) {
+        let updater = model.updater
+        updater.feed = URL(string: "http://127.0.0.1:\(port)/latest.json")!
+        updater.origin = "http://127.0.0.1:\(port)/"
+        updater.keychain = KeychainStore(service: "io.github.barista9409.mailer.test")
+        let vault = Vault(client: OAuthClient(id: "test-id", secret: "test-secret"))
+        updater.vault = { vault }
+        Task {
+            try? updater.keychain.replace(vault)
+            updater.check(quiet: true)
+            await until { updater.found != nil }
+            shoot("update")
+            updater.install()
+            await until { updater.problem != nil }
+            FileHandle.standardError.write(Data("更新の失敗：\(updater.problem ?? "")\n".utf8))
+            exit(4)
         }
     }
 

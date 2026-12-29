@@ -8,7 +8,7 @@ struct RootView: View {
         GeometryReader { geo in
             let wide = geo.size.width >= 1080
             HStack(spacing: 0) {
-                Sidebar(calendar: model.calendar).frame(width: wide ? 220 : 196)
+                Sidebar(calendar: model.calendar, updater: model.updater).frame(width: wide ? 220 : 196)
                 if model.accounts.isEmpty {
                     Welcome()
                 } else if model.screen == .calendar {
@@ -89,6 +89,7 @@ private struct ToastView: View {
 private struct Sidebar: View {
     @EnvironmentObject var model: AppModel
     @ObservedObject var calendar: CalendarModel
+    @ObservedObject var updater: Updater
     @State private var showCategories = false
 
     var body: some View {
@@ -107,6 +108,7 @@ private struct Sidebar: View {
                     if model.screen == .mail { mail } else { calendars }
                 }
             }
+            UpdateBanner(updater: updater)
             SettingsLink {
                 Label("設定", systemImage: "slider.horizontal.3").font(.system(size: 13)).padding(.horizontal, 10)
                     .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading).contentShape(Rectangle())
@@ -188,6 +190,37 @@ private struct Sidebar: View {
 
     private static func icon(_ f: Folder) -> String {
         ["INBOX": "tray", "STARRED": "star", "IMPORTANT": "bookmark", "SENT": "paperplane", "DRAFT": "doc", "SPAM": "exclamationmark.octagon", "TRASH": "trash"][f.labelID ?? ""] ?? "archivebox"
+    }
+}
+
+private struct UpdateBanner: View {
+    @ObservedObject var updater: Updater
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if case .working(let text) = updater.state {
+                HStack(spacing: 8) { ProgressView().controlSize(.small); Text(text).font(.system(size: 12)) }.padding(8)
+            } else if let new = updater.found {
+                Button { updater.asking = true } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("新しい版 \(new.version) があります").font(.system(size: 12))
+                        Text("更新する").font(.system(size: 13, weight: .bold)).foregroundStyle(Theme.accent)
+                    }
+                    .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Theme.marker, in: RoundedRectangle(cornerRadius: 8)).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .alert("ClaudeMail \(updater.found?.version ?? "") に更新しますか？", isPresented: $updater.asking) {
+            Button("更新して再起動") { updater.install() }
+            Button("あとで", role: .cancel) {}
+        } message: { Text(updater.found?.notes ?? "") }
+        .background {
+            Color.clear.alert("更新", isPresented: Binding(get: { updater.problem != nil }, set: { if !$0 { updater.problem = nil } })) {
+                Button("OK") {}
+            } message: { Text(updater.problem ?? "") }
+        }
     }
 }
 
