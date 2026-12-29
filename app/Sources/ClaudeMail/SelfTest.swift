@@ -10,6 +10,8 @@ enum SelfTest {
         _ = model.handOff("wallpaper", id: "TESTTEST")
         Task {
             try? await Task.sleep(for: .seconds(2))
+            main?.setContentSize(NSSize(width: 1280, height: 800))
+            try? await Task.sleep(for: .seconds(1))
             save(main, to: dir.appendingPathComponent("read.png"))
             let settings = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 640), styleMask: [.titled], backing: .buffered, defer: false)
             settings.isReleasedWhenClosed = false
@@ -36,7 +38,7 @@ enum SelfTest {
 
     private static func find<T: NSView>(_ type: T.Type, in view: NSView?) -> T? {
         guard let view else { return nil }
-        if let hit = view as? T { return hit }
+        if let hit = view as? T, (hit as? NSTextView)?.isFieldEditor != true { return hit }
         for child in view.subviews { if let hit = find(type, in: child) { return hit } }
         return nil
     }

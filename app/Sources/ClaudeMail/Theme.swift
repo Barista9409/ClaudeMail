@@ -31,6 +31,7 @@ enum Theme {
 
 struct ActionStyle: ButtonStyle {
     var primary = false
+    @Environment(\.isEnabled) private var isEnabled
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 13, weight: primary ? .semibold : .regular))
@@ -41,7 +42,7 @@ struct ActionStyle: ButtonStyle {
             .foregroundStyle(primary ? Color.white : Theme.ink)
             .background(primary ? Theme.accent : Color.white, in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(primary ? Color.clear : Theme.border))
-            .opacity(configuration.isPressed ? 0.75 : 1)
+            .opacity(!isEnabled ? 0.45 : configuration.isPressed ? 0.75 : 1)
             .contentShape(Rectangle())
     }
 }

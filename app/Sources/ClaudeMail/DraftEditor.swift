@@ -89,10 +89,16 @@ struct DraftEditor: NSViewRepresentable {
         }
 
         private func highlight() {
-            guard let layout = view?.layoutManager, let length = view?.textStorage?.length else { return }
+            guard let layout = view?.layoutManager, let storage = view?.textStorage else { return }
+            let text = storage.string as NSString
+            let length = text.length
             layout.removeTemporaryAttribute(.backgroundColor, forCharacterRange: NSRange(location: 0, length: length))
             for range in current.claudeRanges where range.upperBound <= length {
-                layout.addTemporaryAttribute(.backgroundColor, value: NSColor(Theme.marker), forCharacterRange: range)
+                // 改行まで塗ると行の右端まで黄色になるので、文字のある所だけにする。
+                text.enumerateSubstrings(in: range, options: [.byLines, .substringNotRequired]) { _, line, _, _ in
+                    guard line.length > 0 else { return }
+                    layout.addTemporaryAttribute(.backgroundColor, value: NSColor(Theme.marker), forCharacterRange: line)
+                }
             }
         }
     }
