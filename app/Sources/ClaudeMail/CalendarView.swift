@@ -22,8 +22,9 @@ struct CalendarView: View {
             IconButton(title: "前へ", icon: "chevron.left") { calendar.move(-1) }
             IconButton(title: "次へ", icon: "chevron.right") { calendar.move(1) }
             Button("今日") { calendar.day = Date() }.buttonStyle(ActionStyle())
-            if calendar.loading { ProgressView().controlSize(.small) }
             Spacer()
+            if calendar.loading { ProgressView().controlSize(.small) }
+            IconButton(title: "予定を読み直す（⌘R）", icon: "arrow.clockwise") { calendar.reload() }
             Picker("表示", selection: $calendar.mode) { ForEach(CalendarModel.Mode.allCases, id: \.self) { Text($0.rawValue).tag($0) } }
                 .pickerStyle(.segmented).labelsHidden().frame(width: 120)
         }
