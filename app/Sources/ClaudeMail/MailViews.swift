@@ -7,7 +7,7 @@ struct RootView: View {
     var body: some View {
         GeometryReader { geo in
             HStack(spacing: 0) {
-                if geo.size.width >= 1080 { Sidebar().frame(width: 204) }
+                if geo.size.width >= 1080 { Sidebar().frame(width: 224) }
                 ThreadList(topInset: geo.size.width >= 1080 ? 14 : 40)
                     .frame(width: geo.size.width >= 1080 ? 320 : 286)
                 Rectangle().fill(Theme.line).frame(width: 1)
@@ -54,8 +54,8 @@ private struct Sidebar: View {
         return Button { model.account = account } label: {
             HStack(spacing: 10) {
                 icon()
-                Text(account ?? "すべての受信トレイ").font(.system(size: 13, weight: on ? .semibold : .regular))
-                Spacer()
+                Text(account ?? "すべての受信トレイ").font(.system(size: 13, weight: on ? .semibold : .regular)).lineLimit(1)
+                Spacer(minLength: 0)
                 Text("\(model.unreadCount(account))").font(.system(size: 12)).foregroundStyle(Theme.sub)
             }
             .padding(.horizontal, 10).frame(height: 32)
