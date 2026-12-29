@@ -18,7 +18,21 @@ ClaudeMail が Gmail とカレンダーを読み書きするための「接続�
 4. 連絡先に自分のメールアドレスを入れ、同意して「作成」
 
 ## 4. 「本番」にする
-[対象（Audience）](https://console.cloud.google.com/auth/audience) を開き、「アプリを公開（Publish app）」を押す。
+1. [ブランディング（Branding）](https://console.cloud.google.com/auth/branding) を開き、次のように入れて「保存（Save）」
+
+| 欄 | 入れるもの |
+|---|---|
+| アプリ名 | `ClaudeMail` |
+| ユーザーサポートメール | 自分のメールアドレスを選ぶ |
+| ロゴ | **入れない**（入れると審査が必要になる） |
+| ホームページ | `https://github.com/Barista9409/ClaudeMail` |
+| プライバシーポリシー | `https://github.com/Barista9409/ClaudeMail/blob/HEAD/docs/privacy.md` |
+| 利用規約 | 空のまま |
+| 承認済みドメイン | `github.com` |
+| デベロッパーの連絡先 | 自分のメールアドレス |
+
+2. [対象（Audience）](https://console.cloud.google.com/auth/audience) を開き、「アプリを公開（Publish app）」を押す
+
 「テスト中」のままだと、7 日ごとにログインし直しになる。審査は申し込まなくてよい。公開しても、この鍵のファイルを持つ人しか使えない。
 
 ## 5. 接続の鍵を作る
