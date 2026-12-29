@@ -81,6 +81,21 @@ final class RequestTests: XCTestCase {
         XCTAssertEqual(items?.first?.value, prompt)
     }
 
+    func testContinuesOnlyTheSameMail() {
+        let (a, b, now) = (ThreadKey(account: "x", id: "a"), ThreadKey(account: "x", id: "b"), Date())
+        var h = Handoffs()
+        let id = h.issue(a, now: now)
+        XCTAssertNil(h.continued(a, now: now), "Claude が読むまでは、続きにしない")
+        h.didRead(id)
+        XCTAssertEqual(h.continued(a, now: now.addingTimeInterval(1_000)), id)
+        XCTAssertEqual(h.continued(a, now: now.addingTimeInterval(2_500)), id, "頼むたびに期限が延びる")
+        XCTAssertNil(h.continued(b, now: now))
+        _ = h.issue(b, now: now)
+        XCTAssertNil(h.continued(a, now: now), "別のメールを渡したら、新しいチャットに戻る")
+        h.didRead(id)
+        XCTAssertNil(h.continued(a, now: now.addingTimeInterval(9_000)))
+    }
+
     func testWish() {
         XCTAssertEqual(ClaudeRequest.reply.prompt(handoffID: "X", wish: " 22日で\n").components(separatedBy: "\n").last, "伝えたいこと：22日で")
         XCTAssertTrue(ClaudeRequest.rewrite.prompt(handoffID: "X").hasSuffix("直したい点："))

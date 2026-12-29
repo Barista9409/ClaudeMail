@@ -58,7 +58,7 @@ final class AppModel: ObservableObject {
     @Published var activity: [ThreadKey: String] = [:]
     @Published var knowledgeFile: URL { didSet { UserDefaults.standard.set(knowledgeFile.path, forKey: "knowledgeFile") } }
     @Published var alwaysInline: Bool { didSet { UserDefaults.standard.set(alwaysInline, forKey: "alwaysInline") } }
-    private(set) var handoffs = Handoffs()
+    fileprivate(set) var handoffs = Handoffs()
     /// Claude に頼んだときの返信欄の文。そのままなら、確認せずに置き換えてよい。
     private var askedText: [ThreadKey: String] = [:]
     private var server: BridgeServer?
@@ -725,14 +725,32 @@ final class AppModel: ObservableObject {
         claudeFocus += 1
     }
 
-    func ask(_ request: ClaudeRequest, wish: String = "") {
+    /// 続きで頼んだ内容。新しいチャットで頼み直すときに使う。
+    @Published private(set) var continuedAsk: (key: ThreadKey, request: ClaudeRequest, wish: String)?
+
+    func askAnew() {
+        guard let last = continuedAsk, last.key == newKey ?? selectedID else { return }
+        ask(last.request, wish: last.wish, anew: true)
+    }
+
+    func ask(_ request: ClaudeRequest, wish: String = "", anew: Bool = false) {
         guard screen == .mail, picked.isEmpty, let key = newKey ?? selected?.id, let thread = handedThread(key) else { return }
-        guard Self.claudeApp != nil else {
+        guard let claude = Self.claudeApp else {
             notice = Notice(title: "Claude Desktop が見つかりません", detail: "claude.com/download から Mac 版を入れて、ログインしてください。")
             return
         }
         let draft = outgoing[key]?.draft.text ?? ""
         askedText[key] = draft
+        continuedAsk = nil
+        // 特定のチャットに指示を入れて開くリンクはないので、コピーして Claude を前に出す。
+        if !anew, !alwaysInline, Self.extensionSeen != nil, let id = handoffs.continued(key) {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(request.prompt(handoffID: id, wish: wish), forType: .string)
+            continuedAsk = (key, request, wish)
+            activity[key] = "コピーしました。さっきのチャットで ⌘V、Enter を押してください"
+            NSWorkspace.shared.openApplication(at: claude, configuration: NSWorkspace.OpenConfiguration())
+            return
+        }
         let prompt: String
         if alwaysInline || Self.extensionSeen == nil {
             let inline = request.inlinePrompt(thread: thread, draft: draft, wish: wish)
@@ -756,6 +774,7 @@ final class AppModel: ObservableObject {
         let now = outgoing[key]?.draft
         let changed = now?.hasHumanText == true && askedText[key] != now?.text
         askedText[key] = nil
+        continuedAsk = nil
         if changed {
             pending[key] = body
             composing.insert(key)
@@ -824,6 +843,7 @@ private struct Backend: BridgeBackend {
         try MainActor.assumeIsolated {
             let thread = try find(handoffID)
             let key = try self.key(handoffID)
+            model.handoffs.didRead(handoffID)
             model.activity[key] = "Claude が読んでいます…"
             return ReadMailResult(thread: thread, knowledge: model.knowledge(), draft: model.outgoing[key]?.draft.text ?? "")
         }

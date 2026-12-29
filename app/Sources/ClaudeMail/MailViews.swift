@@ -642,6 +642,9 @@ struct ClaudeBar: View {
             } else if !writing {
                 Text("Claude Desktop が開きます。そこで Enter を押すまで、内容は渡りません。").foregroundStyle(Theme.sub)
             }
+            if model.continuedAsk?.key == key {
+                Button("新しいチャットで頼む") { model.askAnew() }.buttonStyle(.plain).foregroundStyle(Theme.accent)
+            }
             if AppModel.extensionSeen == nil, !model.alwaysInline, AppModel.claudeApp != nil, !writing || model.activity[key] != nil {
                 Button("拡張機能を入れて、下書きを返信欄に入れてもらう") { model.installExtension() }.buttonStyle(.plain).foregroundStyle(Theme.accent)
             }
