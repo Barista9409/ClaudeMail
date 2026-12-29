@@ -250,6 +250,7 @@ private struct EventForm: View {
         .frame(width: 460, height: 560)
         .onAppear { calendar.formError = nil }
         .onChange(of: form.start) { old, new in form.end = form.end.addingTimeInterval(new.timeIntervalSince(old)) }
+        .onChange(of: form.allDay) { if !form.allDay, form.end <= form.start { form.end = form.start.addingTimeInterval(3600) } }
         .confirmationDialog(form.series ? "繰り返しの予定を、すべての回で削除しますか？" : "この予定を削除しますか？", isPresented: $confirming) {
             Button("削除", role: .destructive) { calendar.delete(form) }
             Button("やめる", role: .cancel) {}

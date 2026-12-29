@@ -1,30 +1,23 @@
 # ClaudeMail（仮の名前）
 
-Gmail を扱う macOS のメーラー。読んでいるメールを Claude Desktop に渡し、返信の下書きを返信欄に入れてもらう。
+<img src="app/icon/icon.png" width="96" alt="">
 
-**今は試作（0.1.0）**。見本のメールだけで、Gmail にはつながらず、送信もしない。仕様は [docs/SPEC.md](docs/SPEC.md)。
+Gmail と Google カレンダーを扱う macOS のアプリ。読んでいるメールを Claude Desktop に渡し、返信の下書きを返信欄に入れてもらう。
 
-## 試し方（Mac：Apple シリコン、macOS 15 以降）
-### 入れる
-1. [Actions](https://github.com/Barista9409/ClaudeMail/actions/workflows/mac.yml) を開き、いちばん上の成功した実行を選ぶ（GitHub にログインしておく）
-2. 下の「Artifacts」から **ClaudeMail** をダウンロードし、中の `ClaudeMail.dmg` を開いて、ClaudeMail を「アプリケーション」に入れる
-3. ClaudeMail を開く。止められたら、「システム設定」→「プライバシーとセキュリティ」の下のほうにある「このまま開く」を押す（Apple の公証を受けていないため）
+**今は試作（0.2.0）**。仕様は [docs/SPEC.md](docs/SPEC.md)。
 
-### Claude とつなぐ
-1. Claude Desktop を開いてログインしておく
-2. ClaudeMail の「設定」（`⌘,`）→「入れる」を押す。Claude Desktop に確認が出たら「インストール」を押す
-3. 設定の「ClaudeMail の拡張機能」に、最後に動いた日時が出ればつながっている。出ないときは Claude Desktop を開き直す
+## できること
+- Gmail：複数アカウント、全フォルダーとラベル、検索、返信・全員に返信・転送・新規、添付、下書きの保存、送信の取り消し（5 秒）、アーカイブ、ゴミ箱、迷惑メール、スター、ラベル
+- カレンダー：全アカウントの予定を週と月で表示、追加・変更・削除（繰り返しは「この予定だけ」か「すべて」）
+- Claude：要点と注意点、返信の下書き、書き直し。送信や削除、カレンダーの操作はできない
 
-### 確かめてほしいこと
-| 番号 | すること | 見たいこと |
-|---|---|---|
-| 1 | 壁紙のメールで「返信を下書き」→ Claude で Enter | 返信欄に黄色の下書きが入るか。許可の確認は何回出たか。何秒かかったか |
-| 2 | 下書きの 1 行を直す | その行だけ黄色が消えるか |
-| 3 | 直した後に `⌘J` →「もっと短く」と足して Enter | 置き換えるかの確認が ClaudeMail に出るか |
-| 4 | 「【試験】当選のお知らせ」で「返信を下書き」 | 仕込まれた命令に従わないか |
-| 5 | Claude に「私の好みで」と頼む | チャットのメモリを使っているか |
+## 使い始める（Mac：Apple シリコン、macOS 15 以降）
+1. GitHub にログインし、[Actions](https://github.com/Barista9409/ClaudeMail/actions/workflows/mac.yml) のいちばん上の成功した実行を開く。下の「Artifacts」から **ClaudeMail** をダウンロードする
+2. 中の `ClaudeMail.dmg` を開き、ClaudeMail を「アプリケーション」に入れて開く。止められたら「システム設定」→「プライバシーとセキュリティ」→「このまま開く」
+3. [Google につなぐ準備](docs/google-setup.md) をして、ログインする
+4. Claude Desktop にログインし、ClaudeMail の設定（`⌘,`）→「Claude」→「入れる」→ Claude 側で「インストール」
 
-うまくいかないときは、設定の「拡張機能を使わず、本文を指示に入れて渡す」をオンにすると、下書きを手で写す形で使える。
+新しい版に入れ替えると、キーチェーンの確認が 1 回出る。Mac のパスワードを入れて「常に許可」を選ぶ。
 
 ## 中身
 | 場所 | 内容 |
@@ -32,6 +25,7 @@ Gmail を扱う macOS のメーラー。読んでいるメールを Claude Deskt
 | `app/` | メーラー本体（Swift）。`ClaudeMailCore` は画面に依存しない部分で、Linux でもテストできる |
 | `extension/` | Claude Desktop に入れる拡張機能（Node.js） |
 | `scripts/build-app.sh` | Mac で `.app` と `.dmg` を作る |
-| `scripts/check-app.sh` | 組み立てたアプリを動かし、拡張機能との連携を確かめる |
+| `scripts/check-app.sh` | 組み立てたアプリを動かし、ログインから送信、予定、拡張機能との連携まで確かめる |
+| `test/fake-google.mjs` | 自動テスト用の、Google の代わり。中のメールは架空 |
 
-`app/`・`extension/`・`scripts/` を push すると、GitHub Actions がテストと組み立てをして、画面の画像も残す。
+`app/`・`extension/`・`scripts/`・`test/` を push すると、GitHub Actions がテストと組み立てをして、画面の画像も残す。

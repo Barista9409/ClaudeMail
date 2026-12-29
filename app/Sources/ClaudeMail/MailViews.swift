@@ -136,12 +136,10 @@ private struct Sidebar: View {
         ForEach(model.accounts) { account($0) }
 
         let labels = model.accounts.filter { model.filter == nil || $0.email == model.filter }
-            .flatMap { a in (model.labels[a.email] ?? []).filter(\.isUser).map { (a, $0) } }
+            .flatMap { a in (model.labels[a.email] ?? []).filter(\.isUser).map { l in LabelItem(folder: .label(account: a.email, id: l.id, name: l.name), account: a) } }
         if !labels.isEmpty {
             heading("ラベル")
-            ForEach(labels, id: \.1.id.hashValue) { a, l in
-                folder(.label(account: a.email, id: l.id, name: l.name)) { Image(systemName: "tag.fill").foregroundStyle(Theme.account(a)) }
-            }
+            ForEach(labels) { l in folder(l.folder) { Image(systemName: "tag.fill").foregroundStyle(Theme.account(l.account)) } }
         }
     }
 
@@ -191,6 +189,12 @@ private struct Sidebar: View {
     private static func icon(_ f: Folder) -> String {
         ["INBOX": "tray", "STARRED": "star", "IMPORTANT": "bookmark", "SENT": "paperplane", "DRAFT": "doc", "SPAM": "exclamationmark.octagon", "TRASH": "trash"][f.labelID ?? ""] ?? "archivebox"
     }
+}
+
+private struct LabelItem: Identifiable {
+    var id: Folder { folder }
+    var folder: Folder
+    var account: Account
 }
 
 private struct ThreadList: View {
