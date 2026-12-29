@@ -29,6 +29,20 @@ public struct CalendarEvent: Identifiable, Equatable {
     public var guests: [String] = []
     /// 繰り返しの予定なら、その元の番号。
     public var seriesID: String?
+
+    public init(calendar: String, eventID: String, title: String, start: Date, end: Date, allDay: Bool,
+                place: String = "", note: String = "", guests: [String] = [], seriesID: String? = nil) {
+        self.calendar = calendar
+        self.eventID = eventID
+        self.title = title
+        self.start = start
+        self.end = end
+        self.allDay = allDay
+        self.place = place
+        self.note = note
+        self.guests = guests
+        self.seriesID = seriesID
+    }
 }
 
 public enum Repeat: String, CaseIterable, Identifiable {

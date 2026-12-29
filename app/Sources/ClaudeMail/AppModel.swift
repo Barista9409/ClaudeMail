@@ -107,6 +107,8 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func stop() { server?.stop() }
+
     func fail(_ title: String, _ error: Error) {
         if error is CancellationError { return }
         notice = Notice(title: title, detail: (error as? BridgeError)?.message ?? error.localizedDescription)

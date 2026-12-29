@@ -110,8 +110,8 @@ enum SelfTest {
         return nil
     }
 
-    private static func shoot(_ name: String, window: NSWindow? = main) {
-        guard let window, let folder else { return }
+    private static func shoot(_ name: String, window: NSWindow? = nil) {
+        guard let window = window ?? main, let folder else { return }
         let url = folder.appendingPathComponent("\(name).png")
         // 画面そのものを撮る（メール本文の WebView も写る）。許可がなければ、アプリの中で描く。
         let tool = Process()
