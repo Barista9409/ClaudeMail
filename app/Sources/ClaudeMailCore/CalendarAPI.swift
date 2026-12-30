@@ -159,6 +159,37 @@ public struct CalendarAPI: Sendable {
         try await session.request("DELETE", url(events(calendar) + "/" + Form.escape(id), [("sendUpdates", notify ? "all" : "none")]))
     }
 
+    // MARK: 招待への返事
+
+    /// 招待と同じ予定を、自分のカレンダーから探す。繰り返しなら、元の予定を返す。
+    private func invited(_ uid: String) async throws -> [String: Any]? {
+        let data = try await session.request("GET", url("calendars/primary/events", [("iCalUID", uid)]))
+        let items = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["items"] as? [[String: Any]] ?? []
+        let live = items.filter { $0["status"] as? String != "cancelled" }
+        return live.first { $0["recurringEventId"] == nil } ?? live.first
+    }
+    private func isMe(_ guest: [String: Any]) -> Bool {
+        guest["self"] as? Bool == true || (guest["email"] as? String)?.lowercased() == account.lowercased()
+    }
+    /// 今の返事。まだなら nil。
+    public func answer(to uid: String) async throws -> Invite.Answer? {
+        let guests = try await invited(uid)?["attendees"] as? [[String: Any]] ?? []
+        return (guests.first(where: isMe)?["responseStatus"] as? String).flatMap(Invite.Answer.init)
+    }
+    /// 返事をして、主催者に知らせる。
+    public func answer(_ answer: Invite.Answer, to uid: String) async throws {
+        guard let event = try await invited(uid), let id = event["id"] as? String else {
+            throw GoogleError("この招待が、自分のカレンダーに見つかりません。メールの中のリンクから返事をしてください。", kind: .notFound)
+        }
+        // 参加者の並びは丸ごと置き換わるので、ほかの人の分もそのまま送り返す。
+        var guests = event["attendees"] as? [[String: Any]] ?? []
+        guard let i = guests.firstIndex(where: isMe) else { throw GoogleError("招待の宛先に、このアカウントが入っていません。") }
+        guests[i]["responseStatus"] = answer.rawValue
+        var body: [String: Any] = ["attendees": guests]
+        if event["attendeesOmitted"] as? Bool == true { body = ["attendees": [guests[i]], "attendeesOmitted": true] }
+        _ = try await session.json(EventDTO.self, "PATCH", url("calendars/primary/events/" + Form.escape(id), [("sendUpdates", "all")]), body: body)
+    }
+
     private func fields(_ e: CalendarEvent) -> [String: Any] {
         ["summary": e.title, "location": e.place, "description": e.note].merging(when(e)) { $1 }
     }

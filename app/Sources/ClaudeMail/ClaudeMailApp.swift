@@ -24,6 +24,7 @@ struct ClaudeMailApp: App {
                 Button("メールを書く") { delegate.model.composeNew() }.keyboardShortcut("n")
                 Button("新しいメールを確かめる") { delegate.model.refresh(quiet: false) }.keyboardShortcut("r")
             }
+            CommandGroup(replacing: .printItem) { Button("印刷…") { delegate.model.printCurrent() }.keyboardShortcut("p") }
             CommandGroup(before: .toolbar) {
                 Button("メール") { delegate.model.showMail() }.keyboardShortcut("1")
                 Button("カレンダー") { delegate.model.showCalendar() }.keyboardShortcut("2")
@@ -76,5 +77,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         return .terminateLater
     }
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    /// 新着を知らせるときは、窓を閉じても動かしておく。Dock の絵を押すと、また開く。
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { !model.notifies }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        if !hasVisibleWindows { model.showMain() }
+        return hasVisibleWindows
+    }
 }

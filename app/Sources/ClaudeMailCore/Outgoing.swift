@@ -20,6 +20,9 @@ public struct Outgoing: Equatable {
     public var files: [OutgoingFile] = []
     public var quote = ""
     public var includeQuote = true
+    /// 送るときに付ける署名（HTML）。
+    public var signature = ""
+    public var includeSignature = true
     public var inReplyTo = ""
     public var references = ""
     public var threadID: String?
@@ -60,7 +63,12 @@ public struct Outgoing: Equatable {
         cc = message.cc
         bcc = message.bcc
         subject = message.subject
-        draft = Draft(text: message.text)
+        if let html = message.html {
+            let (text, styles) = RichText.parse(html)
+            draft = Draft(text: text, styles: styles)
+            // Gmail の画面で書いた下書きには、もう署名が入っている。
+            includeSignature = !html.contains("gmail_signature")
+        } else { draft = Draft(text: message.text) }
         threadID = thread.messages.count > 1 ? thread.threadID : nil
         references = message.references
         inReplyTo = thread.latest?.messageID ?? ""
@@ -69,17 +77,22 @@ public struct Outgoing: Equatable {
     public var isEmpty: Bool { draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && files.isEmpty }
     public var recipients: [MailAddress] { [to, cc, bcc].flatMap(MailAddress.parse) }
 
+    /// 添付と画像の大きさ。
+    public var weight: Int { files.reduce(0) { $0 + $1.data.count } + draft.images.values.reduce(0) { $0 + $1.data.count } }
+
     /// 送れない理由。なければ nil。
     public var problem: String? {
         if recipients.isEmpty { return "宛先を入れてください。" }
         if let bad = recipients.first(where: { !$0.isValid }) { return "宛先「\(bad.email)」を確かめてください。" }
-        if files.reduce(0, { $0 + $1.data.count }) > 18_000_000 { return "添付が大きすぎます。合わせて 18 MB までにしてください。" }
+        if weight > 18_000_000 { return "添付が大きすぎます。合わせて 18 MB までにしてください。" }
         return nil
     }
 
     public func mime(senderName: String, final: Bool) -> Data {
-        var body = draft.text
-        if final, includeQuote, !quote.isEmpty { body += "\n\n" + quote }
+        let sign = final && includeSignature ? signature : ""
+        let quoted = final && includeQuote ? quote : ""
+        let body = [draft.plain, HTMLText.plain(sign), quoted].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        let rich = !draft.styles.isEmpty || sign.contains("<")
         var head = ["From: \(MIME.addresses([MailAddress(name: senderName, email: account)]))"]
         for (name, value) in [("To", to), ("Cc", cc), ("Bcc", bcc)] {
             let list = MailAddress.parse(value)
@@ -89,19 +102,24 @@ public struct Outgoing: Equatable {
         if !inReplyTo.isEmpty { head.append("In-Reply-To: \(MIME.oneLine(inReplyTo))") }
         if !references.isEmpty { head.append("References: \(MIME.oneLine(references).split(separator: " ").joined(separator: "\r\n "))") }
         head.append("MIME-Version: 1.0")
-        let text = "Content-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n"
-            + MIME.base64(Data(body.replacingOccurrences(of: "\n", with: "\r\n").utf8)) + "\r\n"
+        var text = MIME.text("plain", body)
+        if rich {
+            var html = "<div>" + RichText.html(draft.text, draft.styles) + "</div>"
+            if !sign.isEmpty { html += "<br>\r\n<div>\(sign.contains("<") ? sign : RichText.html(sign))</div>" }
+            if !quoted.isEmpty { html += "<br>\r\n<div>\(RichText.html(quoted))</div>" }
+            text = MIME.multipart("alternative", [text, MIME.text("html", html)])
+            let images = draft.images.sorted { $0.key < $1.key }.map { id, image in
+                "Content-Type: \(MIME.type(image.type))\r\nContent-ID: <\(id)>\r\nContent-Disposition: inline\r\nContent-Transfer-Encoding: base64\r\n\r\n\(MIME.base64(image.data))\r\n"
+            }
+            if !images.isEmpty { text = MIME.multipart("related", [text] + images) }
+        }
         guard !files.isEmpty else { return Data((head.joined(separator: "\r\n") + "\r\n" + text).utf8) }
-        let mark = "cm-\(UUID().uuidString)"
-        head.append("Content-Type: multipart/mixed; boundary=\"\(mark)\"")
-        var out = head.joined(separator: "\r\n") + "\r\n\r\n--\(mark)\r\n" + text
-        for file in files {
-            let type = file.type.range(of: "^[\\w.+-]+/[\\w.+-]+$", options: .regularExpression) == nil ? "application/octet-stream" : file.type
-            out += "--\(mark)\r\nContent-Type: \(type); name=\"\(MIME.words(file.name))\"\r\n"
+        let parts = files.map { file in
+            "Content-Type: \(MIME.type(file.type)); name=\"\(MIME.words(file.name))\"\r\n"
                 + "Content-Disposition: attachment; filename*=UTF-8''\(Form.escape(MIME.oneLine(file.name)))\r\n"
                 + "Content-Transfer-Encoding: base64\r\n\r\n\(MIME.base64(file.data))\r\n"
         }
-        return Data((out + "--\(mark)--\r\n").utf8)
+        return Data((head.joined(separator: "\r\n") + "\r\n" + MIME.multipart("mixed", [text] + parts)).utf8)
     }
 
     private static func prefixed(_ mark: String, _ subject: String) -> String {
@@ -116,6 +134,15 @@ public struct Outgoing: Equatable {
 }
 
 enum MIME {
+    static func text(_ kind: String, _ body: String) -> String {
+        let body = body.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\n", with: "\r\n")
+        return "Content-Type: text/\(kind); charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n\(base64(Data(body.utf8)))\r\n"
+    }
+    static func multipart(_ kind: String, _ parts: [String]) -> String {
+        let mark = "cm-\(UUID().uuidString)"
+        return "Content-Type: multipart/\(kind); boundary=\"\(mark)\"\r\n\r\n" + parts.map { "--\(mark)\r\n\($0)" }.joined() + "--\(mark)--\r\n"
+    }
+    static func type(_ s: String) -> String { s.range(of: "^[\\w.+-]+/[\\w.+-]+$", options: .regularExpression) == nil ? "application/octet-stream" : s }
     static func oneLine(_ text: String) -> String { text.components(separatedBy: .newlines).filter { !$0.isEmpty }.joined(separator: " ").replacingOccurrences(of: "\0", with: "") }
 
     /// 日本語の見出しを、決まりどおりの長さに区切って符号化する。

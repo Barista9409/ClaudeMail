@@ -10,7 +10,9 @@ struct HTMLView: View {
 
     var body: some View { WebView(html: page, height: $height).frame(height: height) }
 
-    private var page: String {
+    private var page: String { Self.page(html, images: images, allowRemote: allowRemote) }
+
+    static func page(_ html: String, images: [String: String], allowRemote: Bool) -> String {
         var body = html
         for (id, data) in images { body = body.replacingOccurrences(of: "cid:\(id)", with: data) }
         return """

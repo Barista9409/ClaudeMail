@@ -10,6 +10,8 @@ struct Composer: View {
     var editorHeight: CGFloat?
     @State private var showCopies = false
     @State private var showSubject = false
+    @State private var wide = false
+    @StateObject private var editor = EditorHandle()
 
     private var mail: Outgoing { model.outgoing[key] ?? Outgoing(account: "") }
     private func field(_ path: WritableKeyPath<Outgoing, String>) -> Binding<String> {
@@ -32,13 +34,14 @@ struct Composer: View {
                 }
                 .padding(10).background(Theme.marker.opacity(0.5))
             }
-            DraftEditor(draft: Binding(get: { mail.draft }, set: { value in model.edit(key) { $0.draft = value } }))
+            DraftEditor(draft: Binding(get: { mail.draft }, set: { value in model.edit(key) { $0.draft = value } }), handle: editor, attach: attach)
                 .frame(minHeight: editorHeight ?? 100, maxHeight: editorHeight ?? .infinity)
             extras
             ClaudeBar(key: key, writing: true).padding(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12)).background(Theme.ground)
             line
             foot
         }
+        .onGeometryChange(for: Bool.self) { $0.size.width >= 640 } action: { wide = $0 }
         .background(Color.white)
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(hex: 0xAEBBC5)))
@@ -46,6 +49,20 @@ struct Composer: View {
     }
 
     private var line: some View { Rectangle().fill(Theme.line).frame(height: 1) }
+
+    private func addresses(_ title: String, _ path: WritableKeyPath<Outgoing, String>, order: Double, @ViewBuilder end: () -> some View) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Text(title).foregroundStyle(Theme.sub).frame(width: 34, alignment: .leading)
+                AddressInput(title: title, text: field(path)).zIndex(1)
+                end()
+            }
+            .font(.system(size: 13)).padding(.horizontal, 16).frame(height: 36).zIndex(1)
+            line
+        }
+        // 候補の一覧を、下の欄より手前に出す。
+        .zIndex(order)
+    }
 
     private func input(_ title: String, _ path: WritableKeyPath<Outgoing, String>, @ViewBuilder end: () -> some View) -> some View {
         VStack(spacing: 0) {
@@ -60,15 +77,15 @@ struct Composer: View {
     }
 
     @ViewBuilder private var head: some View {
-        input("宛先", \.to) {
+        addresses("宛先", \.to, order: 4) {
             if !subject { Button("件名") { showSubject = true }.buttonStyle(.plain).foregroundStyle(Theme.accent) }
             if !copies { Button("Cc / Bcc") { showCopies = true }.buttonStyle(.plain).foregroundStyle(Theme.accent) }
             sender
             if !isNew { IconButton(title: "返信欄をたたむ（文は残ります）", icon: "chevron.down") { model.composing.remove(key) } }
         }
         if copies {
-            input("Cc", \.cc) { EmptyView() }
-            input("Bcc", \.bcc) { EmptyView() }
+            addresses("Cc", \.cc, order: 3) { EmptyView() }
+            addresses("Bcc", \.bcc, order: 2) { EmptyView() }
         }
         if subject { input("件名", \.subject) { EmptyView() } }
     }
@@ -104,9 +121,16 @@ struct Composer: View {
                 .padding(.horizontal, 16).padding(.bottom, 8)
             }
         }
-        if !mail.quote.isEmpty {
-            Toggle("元のメールを下に付ける", isOn: Binding(get: { mail.includeQuote }, set: { on in model.edit(key) { $0.includeQuote = on } }))
-                .font(.system(size: 12)).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.vertical, 8)
+        if !mail.quote.isEmpty || !mail.signature.isEmpty {
+            HStack(spacing: 18) {
+                if !mail.signature.isEmpty {
+                    Toggle("署名を付ける", isOn: Binding(get: { mail.includeSignature }, set: { on in model.edit(key) { $0.includeSignature = on } })).help(HTMLText.plain(mail.signature))
+                }
+                if !mail.quote.isEmpty {
+                    Toggle("元のメールを下に付ける", isOn: Binding(get: { mail.includeQuote }, set: { on in model.edit(key) { $0.includeQuote = on } }))
+                }
+            }
+            .font(.system(size: 12)).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.vertical, 8)
         }
     }
 
@@ -124,8 +148,25 @@ struct Composer: View {
             }
             .font(.system(size: 12)).foregroundStyle(Theme.sub).lineLimit(2)
             Spacer(minLength: 0)
+            if wide {
+                IconButton(title: "太字（⌘B）", icon: "bold") { editor.toggleBold() }
+                    .background(editor.bold ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 7)).accessibilityAddTraits(editor.bold ? .isSelected : [])
+                Menu { colors } label: { Image(systemName: "paintpalette").font(.system(size: 14)).frame(width: 32, height: 32) }
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("文字の色").accessibilityLabel("文字の色")
+                IconButton(title: "リンク（⌘K）", icon: "link") { editor.link() }
+                IconButton(title: "本文に画像を入れる（貼り付けもできます）", icon: "photo") { editor.pickImages() }
+                Rectangle().fill(Theme.line).frame(width: 1, height: 18)
+            } else {
+                Menu {
+                    Button("太字（⌘B）") { editor.toggleBold() }
+                    Menu("文字の色") { colors }
+                    Button("リンク…（⌘K）") { editor.link() }
+                    Button("本文に画像を入れる…") { editor.pickImages() }
+                } label: { Image(systemName: "textformat").font(.system(size: 14)).frame(width: 32, height: 32) }
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("書式").accessibilityLabel("書式")
+            }
             IconButton(title: "破棄する", icon: "trash") { model.discard(key) }
-            IconButton(title: "ファイルを添付", icon: "paperclip", action: attach)
+            IconButton(title: "ファイルを添付", icon: "paperclip", action: chooseFiles)
             if mail.draft.canRestore {
                 IconButton(title: "Claude の下書きが入る前に戻す", icon: "arrow.uturn.backward") { model.edit(key) { $0.draft.restore() } }
             }
@@ -136,12 +177,20 @@ struct Composer: View {
         .padding(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 12))
     }
 
-    private func attach() {
+    @ViewBuilder private var colors: some View {
+        ForEach([("赤", "#B3261E"), ("青", "#0B57D0"), ("緑", "#1E7B34"), ("橙", "#B4540A"), ("灰色", "#5F6B76")], id: \.1) { name, hex in Button(name) { editor.color(hex) } }
+        Divider()
+        Button("元の色") { editor.color(nil) }
+    }
+
+    private func chooseFiles() {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
-        guard panel.runModal() == .OK else { return }
+        if panel.runModal() == .OK { attach(panel.urls) }
+    }
+    private func attach(_ urls: [URL]) {
         do {
-            let files = try panel.urls.map { url in
+            let files = try urls.map { url in
                 OutgoingFile(name: url.lastPathComponent, type: UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream", data: try Data(contentsOf: url))
             }
             model.edit(key) { $0.files += files }

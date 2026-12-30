@@ -2,10 +2,13 @@ import AppKit
 import SwiftUI
 
 struct SettingsView: View {
+    @EnvironmentObject var model: AppModel
     var body: some View {
-        TabView {
-            AccountSettings().tabItem { Label("アカウント", systemImage: "person.crop.circle") }
-            ClaudeSettings().tabItem { Label("Claude", systemImage: "bubble.left") }
+        TabView(selection: $model.settingsTab) {
+            AccountSettings().tabItem { Label("アカウント", systemImage: "person.crop.circle") }.tag("accounts")
+            MailPreferences().tabItem { Label("メール", systemImage: "envelope") }.tag("mail")
+            AutomaticSettings().tabItem { Label("自動", systemImage: "wand.and.stars") }.tag("automatic")
+            ClaudeSettings().tabItem { Label("Claude", systemImage: "bubble.left") }.tag("claude")
         }
         .foregroundStyle(Theme.ink)
         .frame(width: 720)
@@ -93,7 +96,7 @@ private struct AccountRow: View {
             }
             Spacer()
             if label != account.label { Button("呼び名を保存") { model.rename(account.email, to: label) }.buttonStyle(ActionStyle()) }
-            if model.errors[account.email]?.kind == .signInAgain { Button("ログインし直す") { model.addAccount() }.buttonStyle(ActionStyle(primary: true)) }
+            if model.errors[account.email]?.kind == .signInAgain { Button("ログインし直す") { model.addAccount(hint: account.email) }.buttonStyle(ActionStyle(primary: true)) }
             Button("外す", action: remove).buttonStyle(ActionStyle())
         }
         .padding(.horizontal, 18).padding(.vertical, 12)

@@ -8,7 +8,7 @@ import CryptoKit
 
 /// 画面にそのまま出せる、日本語の説明付きのエラー。
 public struct GoogleError: Error, Equatable, LocalizedError {
-    public enum Kind: Equatable { case signInAgain, network, notFound, other }
+    public enum Kind: Equatable { case signInAgain, network, notFound, needsPermission, other }
     public var kind: Kind
     public var message: String
     public init(_ message: String, kind: Kind = .other) { self.message = message; self.kind = kind }
@@ -76,13 +76,19 @@ public struct OAuthSignIn {
         "https://www.googleapis.com/auth/calendar.events",
         "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
     ]
+    /// 振り分けと自動返信を変えるときだけ要る許可。
+    public static let settingsScope = "https://www.googleapis.com/auth/gmail.settings.basic"
+    let scopes: [String]
+    let hint: String?
     let client: OAuthClient
     let endpoints: GoogleEndpoints
     let redirect: String
     let state = Self.random()
     let verifier = Self.random() + Self.random()
 
-    public init(client: OAuthClient, endpoints: GoogleEndpoints, port: UInt16) {
+    public init(client: OAuthClient, endpoints: GoogleEndpoints, port: UInt16, settings: Bool = false, hint: String? = nil) {
+        scopes = Self.scopes + (settings ? [Self.settingsScope] : [])
+        self.hint = hint
         self.client = client
         self.endpoints = endpoints
         redirect = "http://127.0.0.1:\(port)"
@@ -96,10 +102,10 @@ public struct OAuthSignIn {
         #endif
         return Form.url(endpoints.auth, [
             ("client_id", client.id), ("redirect_uri", redirect), ("response_type", "code"),
-            ("scope", Self.scopes.joined(separator: " ")), ("access_type", "offline"),
-            ("prompt", "consent select_account"), ("state", state),
+            ("scope", scopes.joined(separator: " ")), ("access_type", "offline"),
+            ("prompt", hint == nil ? "consent select_account" : "consent"), ("state", state),
             ("code_challenge", challenge), ("code_challenge_method", method),
-        ])
+        ] + (hint.map { [("login_hint", $0)] } ?? []))
     }
 
     /// 戻ってきた `/?code=…&state=…` を確かめ、トークンに換える。
@@ -113,8 +119,8 @@ public struct OAuthSignIn {
             ("code_verifier", verifier), ("grant_type", "authorization_code"), ("redirect_uri", redirect),
         ], endpoints: endpoints, send: send)
         let granted = Set((scope ?? "").split(separator: " ").map(String.init))
-        guard granted.isSuperset(of: Self.scopes) else {
-            throw GoogleError("Gmail とカレンダーの許可が足りません。Google の画面で、すべての項目にチェックを入れてください。")
+        guard granted.isSuperset(of: scopes) else {
+            throw GoogleError("許可が足りません。Google の画面で、すべての項目にチェックを入れてください。")
         }
         guard tokens.refresh != nil else { throw GoogleError("ログイン情報を受け取れませんでした。もう一度お試しください。") }
         return tokens

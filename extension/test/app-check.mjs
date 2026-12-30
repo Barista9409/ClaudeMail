@@ -47,5 +47,9 @@ const text = Buffer.from(sent.payload.parts[0].body.data, "base64url").toString(
 assert.match(text, /家具は前日までに、こちらで動かしておきます。/);
 assert.doesNotMatch(text, /別の文/);
 assert.match(text, /> いつもお世話になっております/);
+assert.match(text, /はな\n電話は夕方に/, "署名が付く");
+assert.ok(user.labels.some(([, name]) => name === "家/学校"));
 assert.equal(user.events["hana@example.com"].at(-1).summary, "試験の予定");
+const [, work] = await (await fetch(`${google}/debug`)).json();
+assert.equal(work.events[work.email][0].attendees.find((a) => a.self).responseStatus, "accepted");
 console.log("アプリと拡張機能の連携：OK");

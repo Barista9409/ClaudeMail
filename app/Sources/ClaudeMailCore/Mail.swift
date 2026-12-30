@@ -34,6 +34,10 @@ public struct MailMessage: Identifiable, Equatable {
     public var html: String?
     public var attachments: [MailAttachment]
     public var inlineImages: [InlineImage]
+    public var invite: Invite?
+    /// 招待が別に取り寄せる形で付いているとき。
+    public var inviteFile: MailAttachment?
+    public var unsubscribe: Unsubscribe?
 
     public var isDraft: Bool { labels.contains("DRAFT") }
 }

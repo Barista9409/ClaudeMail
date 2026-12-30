@@ -1,4 +1,5 @@
 import ClaudeMailCore
+import QuickLook
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -149,11 +150,26 @@ private struct Sidebar: View {
         .buttonStyle(.plain)
         if showCategories { ForEach(Folder.categories, id: \.self) { f in folder(f) { Image(systemName: "tag") }.padding(.leading, 12) } }
 
-        let labels = model.accounts.filter { model.filter == nil || $0.email == model.filter }
-            .flatMap { a in (model.labels[a.email] ?? []).filter(\.isUser).map { l in LabelItem(folder: .label(account: a.email, id: l.id, name: l.name), account: a) } }
-        if !labels.isEmpty {
-            heading("ラベル")
-            ForEach(labels) { l in folder(l.folder) { Image(systemName: "tag.fill").foregroundStyle(Theme.account(l.account)) } }
+        let owners = model.accounts.filter { model.filter == nil || $0.email == model.filter }
+        let labels = owners.flatMap { a in (model.labels[a.email] ?? []).filter(\.isUser).map { l in LabelItem(folder: .label(account: a.email, id: l.id, name: l.name), account: a) } }
+        if !owners.isEmpty {
+            HStack {
+                heading("ラベル")
+                Spacer()
+                Group {
+                    if owners.count == 1 { IconButton(title: "新しいラベル", icon: "plus") { model.newLabel(owners[0].email) } } else {
+                        Menu { ForEach(owners) { a in Button("\(a.label) に作る…") { model.newLabel(a.email) } } } label: { Image(systemName: "plus").font(.system(size: 14)).frame(width: 32, height: 32) }
+                            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("新しいラベル").accessibilityLabel("新しいラベル")
+                    }
+                }
+                .padding(.top, 8)
+            }
+            ForEach(labels) { l in
+                folder(l.folder) { Image(systemName: "tag.fill").foregroundStyle(Theme.account(l.account)) }
+                    .contextMenu {
+                        if case .label(let account, let id, let name) = l.folder { Button("名前を変える…") { model.renameLabel(id, name, account) } }
+                    }
+            }
         }
     }
 
@@ -416,6 +432,7 @@ private struct MoveItems: View {
             ForEach((model.labels[account] ?? []).filter(\.isUser)) { l in
                 Button(l.name) { model.move(keys, to: .label(account: account, id: l.id, name: l.name)) }
             }
+            Button("新しいラベル…") { model.newLabel(account, moving: keys) }
         }
     }
 }
@@ -423,6 +440,7 @@ private struct MoveItems: View {
 /// 右クリックと「ほかの操作」に出す項目。
 private struct ThreadMenu: View {
     @EnvironmentObject var model: AppModel
+    @Environment(\.openSettings) private var openSettings
     var keys: [ThreadKey]
 
     var body: some View {
@@ -445,6 +463,14 @@ private struct ThreadMenu: View {
                     }))
                 }
             }
+        }
+        if keys.count == 1, let latest = threads.first?.latest {
+            Button("この差出人を自動で振り分ける…") {
+                model.filterFrom = ThreadKey(account: keys[0].account, id: latest.from.email)
+                model.settingsTab = "automatic"
+                openSettings()
+            }
+            if let message = model.full[keys[0]]?.latest { Button("印刷…") { model.printMail(message, account: keys[0].account) } }
         }
         Divider()
         Button("アーカイブ") { model.move(keys, to: .archive) }
@@ -490,6 +516,7 @@ enum Dates {
     }
     static func long(_ d: Date) -> String { text(d, "yyyy年M月d日(E) H:mm") }
     static func point(_ d: Date) -> String { text(d, "M月d日(E) H:mm") }
+    static func day(_ d: Date) -> String { text(d, "M月d日(E)") }
     static func time(_ d: Date) -> String { text(d, "H:mm") }
     static func month(_ d: Date) -> String { text(d, "yyyy年M月") }
     static func weekday(_ d: Date) -> String { text(d, "E") }
@@ -675,6 +702,7 @@ private struct MessageCard: View {
     var open: Bool
     var toggle: () -> Void
     @State private var allowRemote = false
+    @State private var preview: URL?
     @State private var images: [String: String] = [:]
 
     private var hasRemote: Bool {
@@ -684,18 +712,29 @@ private struct MessageCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Button(action: toggle) { header }.buttonStyle(.plain)
+                .contextMenu { Button("このメールを印刷…") { model.printMail(message, account: thread.account) } }
             if open {
+                if let invite = model.invite(message) { InviteCard(invite: invite, account: thread.account) }
+                if message.unsubscribe != nil, !message.labels.contains("SPAM") {
+                    Button("配信を止める") { model.unsubscribe(message, account: thread.account) }.buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(Theme.accent)
+                        .help("メルマガやお知らせの配信をやめる").padding(.leading, 48).padding(.top, -8)
+                }
                 content
                 ForEach(message.attachments) { file in
-                    Button { model.download(file, account: thread.account) } label: {
-                        Label("\(file.name)（\(ByteCountFormatter.string(fromByteCount: Int64(file.size), countStyle: .file))）", systemImage: "paperclip")
+                    HStack(spacing: 4) {
+                        Button { Task { preview = await model.preview(file, account: thread.account) } } label: {
+                            Label("\(file.name)（\(ByteCountFormatter.string(fromByteCount: Int64(file.size), countStyle: .file))）", systemImage: "paperclip")
+                        }
+                        .buttonStyle(ActionStyle()).help("その場で見る")
+                        IconButton(title: "「\(file.name)」をダウンロードする", icon: "arrow.down.to.line") { model.download(file, account: thread.account) }
                     }
-                    .buttonStyle(ActionStyle()).help("ダウンロードする")
                 }
                 if message.isDraft { Button("下書きの続きを書く") { model.resume(message, in: thread) }.buttonStyle(ActionStyle(primary: true)) }
             }
         }
         .padding(.bottom, 6)
+        .quickLookPreview($preview)
+        .task(id: open) { if open { await model.loadInvite(message, account: thread.account) } }
         .task(id: open) { if open, !message.inlineImages.isEmpty, images.isEmpty { images = await model.inlineImages(message, account: thread.account) } }
     }
 
@@ -744,5 +783,49 @@ private struct MessageCard: View {
             if let url = hit.url { s.addAttribute(.link, value: url, range: hit.range) }
         }
         return AttributedString(s)
+    }
+}
+
+/// 会議の招待。ここから返事ができる。
+private struct InviteCard: View {
+    @EnvironmentObject var model: AppModel
+    var invite: Invite
+    var account: String
+    @State private var working = false
+
+    private var when: String {
+        if invite.allDay {
+            let last = invite.end.addingTimeInterval(-1)
+            return Dates.day(invite.start) + (Calendar.current.isDate(last, inSameDayAs: invite.start) ? "" : " 〜 " + Dates.day(last))
+        }
+        return Dates.point(invite.start) + " 〜 " + (Calendar.current.isDate(invite.end, inSameDayAs: invite.start) ? Dates.time(invite.end) : Dates.point(invite.end))
+    }
+
+    var body: some View {
+        let now = model.answers["\(account)/\(invite.uid)"]
+        VStack(alignment: .leading, spacing: 10) {
+            Label(invite.title, systemImage: "calendar").font(.system(size: 15, weight: .bold))
+            VStack(alignment: .leading, spacing: 3) {
+                Text(when)
+                if !invite.place.isEmpty { Text("場所：\(invite.place)") }
+                if !invite.organizer.isEmpty { Text("主催：\(invite.organizer)") }
+            }
+            .font(.system(size: 13)).textSelection(.enabled)
+            if invite.cancelled { Text("この会議は取り消されました").font(.system(size: 13, weight: .semibold)) } else {
+                HStack(spacing: 8) {
+                    ForEach([Invite.Answer.accepted, .declined, .tentative], id: \.self) { a in
+                        Button {
+                            working = true
+                            Task { await model.answer(a, invite, account: account); working = false }
+                        } label: { ActionLabel(title: a.name, icon: now == a ? "checkmark" : nil) }
+                            .buttonStyle(ActionStyle(primary: now == a)).accessibilityAddTraits(now == a ? .isSelected : [])
+                    }
+                    Text(now == nil ? "返事は主催者に届きます" : "返事をしました。押すと変えられます").font(.system(size: 12)).foregroundStyle(Theme.sub)
+                }
+                .disabled(working)
+            }
+        }
+        .padding(16).frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.ground, in: RoundedRectangle(cornerRadius: 12))
     }
 }

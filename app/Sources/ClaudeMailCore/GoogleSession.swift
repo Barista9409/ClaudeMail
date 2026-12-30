@@ -83,6 +83,8 @@ public actor GoogleSession {
             case 404, 410: throw GoogleError("見つかりませんでした。ほかの画面で消された可能性があります。", kind: .notFound)
             case 403 where detail.reason == "accessNotConfigured" || detail.message.contains("has not been used"):
                 throw GoogleError("Google Cloud で、Gmail API と Google Calendar API を有効にしてください。")
+            case 403 where detail.reason == "insufficientPermissions" || detail.message.contains("insufficient authentication scopes"):
+                throw GoogleError("Google の許可がもう 1 つ要ります。", kind: .needsPermission)
             case _ where limited: throw GoogleError("Google の利用上限に達しました。1 分ほど待ってください。")
             default: throw GoogleError("Google でエラーが起きました（\(status) \(detail.message)）。")
             }

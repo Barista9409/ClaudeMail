@@ -72,6 +72,32 @@ final class AppModel: ObservableObject {
     private var askedText: [ThreadKey: String] = [:]
     private var server: BridgeServer?
 
+    // 相手・署名・新着（MailExtras.swift）
+    var contacts = ContactBook()
+    var scanned: Set<String> = []
+    var senders: [String: GmailAPI.Sender] = [:]
+    /// ここで書いた署名。なければ Gmail の署名を使う。
+    @Published var signatures = UserDefaults.standard.dictionary(forKey: "signatures") as? [String: String] ?? [:] {
+        didSet { UserDefaults.standard.set(signatures, forKey: "signatures"); outgoing.keys.forEach(sign) }
+    }
+    @Published var notifies = UserDefaults.standard.object(forKey: "notifies") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(notifies, forKey: "notifies"); if notifies { Notifier.shared.ask() } }
+    }
+    @Published var notifiesAds = UserDefaults.standard.bool(forKey: "notifiesAds") { didSet { UserDefaults.standard.set(notifiesAds, forKey: "notifiesAds") } }
+    var unreadSeen: [String: [String: String]] = [:]
+    var noticed: Set<String> = []
+    let started = Date()
+    /// 招待への返事。`アカウント/UID` ごと。
+    @Published var answers: [String: Invite.Answer] = [:]
+    @Published var fetchedInvites: [String: Invite] = [:]
+    @Published var settingsTab = "accounts"
+    /// 振り分けを足したい差出人。
+    @Published var filterFrom: ThreadKey?
+    /// 振り分けと自動返信を変える許可のあるアカウント。
+    @Published var settingsAccounts = Set(UserDefaults.standard.stringArray(forKey: "settingsAccounts") ?? []) {
+        didSet { UserDefaults.standard.set(settingsAccounts.sorted(), forKey: "settingsAccounts") }
+    }
+
     // 外部の画像
     @Published var alwaysImages = UserDefaults.standard.bool(forKey: "alwaysImages") { didSet { UserDefaults.standard.set(alwaysImages, forKey: "alwaysImages") } }
     @Published private(set) var imageSenders = Set(UserDefaults.standard.stringArray(forKey: "imageSenders") ?? [])
@@ -88,7 +114,6 @@ final class AppModel: ObservableObject {
     @Published private(set) var vault = Vault()
     @Published private(set) var signingIn = false
     private var sessions: [String: GoogleSession] = [:]
-    private var senderNames: [String: String] = [:]
     private var store: VaultStore = KeychainStore()
     private var endpoints = GoogleEndpoints()
     private var openLogin: (URL) -> Void = { NSWorkspace.shared.open($0) }
@@ -132,6 +157,7 @@ final class AppModel: ObservableObject {
         }
         calendar.report = { [weak self] in self?.fail($0, $1) }
         calendar.say = { [weak self] text, undo in self?.toast = Toast(text: text, button: "元に戻す", action: undo) }
+        startExtras()
         do { vault = try store.load() } catch { fail("Google のログイン情報を読めませんでした", error) }
         accountsChanged()
         updater.prepare = { [weak self] in await self?.finish() }
@@ -165,7 +191,7 @@ final class AppModel: ObservableObject {
     /// いちばん前が 1 通だけの窓なら、そのメール。
     var frontMail: ThreadKey? { NSApp.keyWindow.flatMap { front in windows.first { $0.value === front }?.key } }
     /// メニューやキー操作の相手。
-    private var current: ThreadKey? {
+    var current: ThreadKey? {
         if let key = frontMail { return key }
         return screen == .mail && picked.isEmpty ? newKey ?? selected?.id : nil
     }
@@ -191,7 +217,7 @@ final class AppModel: ObservableObject {
         calendarWindow = window
         calendar.reload()
     }
-    private func showMain() { opener?(id: "main") }
+    func showMain() { opener?(id: "main") }
 
     private func closed(_ window: NSWindow) {
         if let key = windows.first(where: { $0.value === window })?.key { windows[key] = nil }
@@ -227,7 +253,9 @@ final class AppModel: ObservableObject {
         } catch { fail("ファイルを読み込めませんでした", error) }
     }
 
-    func addAccount() {
+    /// `hint` は、ログインし直すアカウント。`settings` は、振り分けと自動返信を変える許可も求めるとき。
+    func addAccount(hint: String? = nil, settings: Bool = false) {
+        let settings = settings || hint.map(settingsAccounts.contains) == true
         guard let client = vault.client, !signingIn else { return }
         signingIn = true
         Task {
@@ -235,7 +263,7 @@ final class AppModel: ObservableObject {
             do {
                 let listener = try LoopbackListener()
                 self.listener = listener
-                let flow = OAuthSignIn(client: client, endpoints: endpoints, port: listener.port)
+                let flow = OAuthSignIn(client: client, endpoints: endpoints, port: listener.port, settings: settings, hint: hint)
                 openLogin(flow.url)
                 let tokens = try await flow.finish(callback: try await listener.wait())
                 let session = GoogleSession(client: client, refreshToken: tokens.refresh ?? "", tokens: tokens, endpoints: endpoints)
@@ -250,6 +278,7 @@ final class AppModel: ObservableObject {
                 }
                 sessions[email] = session
                 errors[email] = nil
+                if settings { settingsAccounts.insert(email) } else { settingsAccounts.remove(email) }
                 NSApp.activate(ignoringOtherApps: true)
                 accountsChanged()
             } catch { fail("ログインできませんでした", error) }
@@ -269,6 +298,7 @@ final class AppModel: ObservableObject {
     func removeAccount(_ email: String) {
         do { try save { $0.accounts.removeAll { $0.email == email } } } catch { return fail("外せませんでした", error) }
         sessions[email] = nil
+        forget(email)
         lists[email] = nil
         labels[email] = nil
         errors[email] = nil
@@ -290,9 +320,14 @@ final class AppModel: ObservableObject {
         reload()
     }
 
-    private func gmail(_ email: String) throws -> GmailAPI {
+    func gmail(_ email: String) throws -> GmailAPI {
         guard let session = sessions[email] else { throw GoogleError("このアカウントは外されています。") }
         return GmailAPI(session: session, account: email)
+    }
+
+    func calendarAPI(_ email: String) throws -> CalendarAPI {
+        guard let session = sessions[email] else { throw GoogleError("このアカウントは外されています。") }
+        return CalendarAPI(session: session, account: email)
     }
 
     // MARK: 一覧
@@ -357,6 +392,7 @@ final class AppModel: ObservableObject {
         for a in accounts {
             Task { if let new = try? await gmail(a.email).labels() { labels[a.email] = new } }
         }
+        for a in accounts { Task { await checkNew(a.email); await learn(a.email) } }
         if screen == .calendar || calendarWindow != nil { calendar.reload() }
     }
 
@@ -375,6 +411,7 @@ final class AppModel: ObservableObject {
             }
             lists[email] = list
             errors[email] = nil
+            if folder != .system("SPAM") { meet(page.threads) }
             for key in Set(windows.keys).union([selectedID].compactMap { $0 }) where key.account == email {
                 if let new = page.threads.first(where: { $0.id == key }), full[key]?.historyID != new.historyID { load(key) }
             }
@@ -474,9 +511,8 @@ final class AppModel: ObservableObject {
     func toggleStar(_ keys: [ThreadKey]) {
         if keys.allSatisfy({ thread($0)?.starred == true }) { change(keys, remove: ["STARRED"]) } else { change(keys, add: ["STARRED"]) }
     }
-    private func refreshLabels(_ email: String) {
-        Task { if let new = try? await gmail(email).labels() { labels[email] = new } }
-    }
+    private func refreshLabels(_ email: String) { Task { await reloadLabels(email) } }
+    func reloadLabels(_ email: String) async { if let new = try? await gmail(email).labels() { labels[email] = new } }
     private func apply(_ key: ThreadKey, add: Set<String>, remove: Set<String>) {
         full[key]?.setLabels(add: add, remove: remove)
         if let i = lists[key.account]?.threads.firstIndex(where: { $0.id == key }) {
@@ -551,24 +587,8 @@ final class AppModel: ObservableObject {
         Task {
             do {
                 let data = try await gmail(account).attachment(message: file.messageID, id: file.attachmentID)
-                let folder = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
-                var name = file.name.components(separatedBy: CharacterSet(charactersIn: "/:\\\0").union(.newlines)).joined(separator: "_")
-                while name.hasPrefix(".") { name.removeFirst() }
-                if name.isEmpty { name = "添付" }
-                var url = folder.appendingPathComponent(name)
-                let (base, ext) = (url.deletingPathExtension().lastPathComponent, url.pathExtension)
-                var n = 2
-                while FileManager.default.fileExists(atPath: url.path) {
-                    url = folder.appendingPathComponent("\(base) \(n)" + (ext.isEmpty ? "" : ".\(ext)"))
-                    n += 1
-                }
-                try data.write(to: url, options: .withoutOverwriting)
-                // ブラウザーで落としたものと同じく、開く前に macOS の確認が入るようにする。
-                var values = URLResourceValues()
-                values.quarantineProperties = [kLSQuarantineAgentNameKey as String: "ClaudeMail", kLSQuarantineTypeKey as String: kLSQuarantineTypeEmailAttachment as String]
-                try? url.setResourceValues(values)
-                let shown = url
-                toast = Toast(text: "「\(url.lastPathComponent)」をダウンロードしました", button: "Finder で見る") { NSWorkspace.shared.activateFileViewerSelecting([shown]) }
+                let url = try Self.write(data, as: file.name, in: FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0])
+                toast = Toast(text: "「\(url.lastPathComponent)」をダウンロードしました", button: "Finder で見る") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
             } catch { fail("ダウンロードできませんでした", error) }
         }
     }
@@ -592,6 +612,7 @@ final class AppModel: ObservableObject {
         if let open = outgoing.keys.first(where: { $0.account.isEmpty }) { newKey = open; return }
         let key = ThreadKey(account: "", id: UUID().uuidString)
         outgoing[key] = Outgoing(account: account)
+        sign(key)
         newKey = key
     }
 
@@ -599,7 +620,7 @@ final class AppModel: ObservableObject {
         guard let thread = (key ?? current).flatMap({ full[$0] }), let message = thread.latest else { return }
         let key = thread.id
         guard sending[key] == nil else { toast = Toast(text: "前の返信を送っています。少し待ってください"); return }
-        if outgoing[key] == nil { outgoing[key] = Outgoing(kind, to: message, in: thread) }
+        if outgoing[key] == nil { outgoing[key] = Outgoing(kind, to: message, in: thread); sign(key) }
         composing.insert(key)
         if kind == .forward { Task { await attachOriginals(message, key) } }
     }
@@ -627,12 +648,24 @@ final class AppModel: ObservableObject {
                     let data = try await gmail(thread.account).attachment(message: file.messageID, id: file.attachmentID)
                     mail.files.append(OutgoingFile(name: file.name, type: file.type, data: data))
                 }
+                let used = Set(mail.draft.styles.compactMap(\.image)), styles = mail.draft.styles
+                var images: [String: DraftImage] = [:]
+                for image in message.inlineImages where used.contains(image.contentID) {
+                    images[image.contentID] = DraftImage(type: image.type, data: try await gmail(thread.account).attachment(message: message.id, id: image.attachmentID))
+                }
+                mail.draft.decorate(styles, images: images)
                 guard outgoing[thread.id] == nil else { composing.insert(thread.id); return }
                 outgoing[thread.id] = mail
+                sign(thread.id)
                 draftIDs[thread.id] = id
                 composing.insert(thread.id)
             } catch { fail("下書きを開けませんでした", error) }
         }
+    }
+
+    /// 署名だけでは、下書きを保存し直さない。
+    func setSignature(_ text: String, _ key: ThreadKey, for email: String) {
+        if outgoing[key]?.account == email, outgoing[key]?.signature != text { outgoing[key]?.signature = text }
     }
 
     func edit(_ key: ThreadKey, _ change: (inout Outgoing) -> Void) {
@@ -652,6 +685,7 @@ final class AppModel: ObservableObject {
             await saveTasks[key]?.value
             if let id = draftIDs.removeValue(forKey: key) { try? await gmail(old).deleteDraft(id) }
             edit(key) { $0.account = email }
+            sign(key)
         }
     }
 
@@ -660,7 +694,7 @@ final class AppModel: ObservableObject {
         dirty.insert(key)
         saved[key] = nil
         saveTimers[key]?.cancel()
-        let heavy = (outgoing[key]?.files ?? []).reduce(0) { $0 + $1.data.count } > 1_000_000
+        let heavy = (outgoing[key]?.weight ?? 0) > 1_000_000
         saveTimers[key] = Task {
             try? await Task.sleep(for: .seconds(heavy ? 15 : 2))
             if !Task.isCancelled { saveDraft(key) }
@@ -679,7 +713,7 @@ final class AppModel: ObservableObject {
                 if mail.isEmpty {
                     if let id = draftIDs.removeValue(forKey: key) { try await api.deleteDraft(id) }
                 } else {
-                    let mime = await mail.mime(senderName: name(mail.account), final: false)
+                    let mime = await mail.mime(senderName: sender(mail.account).name, final: false)
                     do {
                         draftIDs[key] = try await api.saveDraft(mime, thread: mail.threadID, id: draftIDs[key])
                     } catch let e as GoogleError where e.kind == .notFound && draftIDs[key] != nil {
@@ -694,13 +728,6 @@ final class AppModel: ObservableObject {
         }
         saveTasks[key] = task
         return task
-    }
-
-    private func name(_ email: String) async -> String {
-        if let name = senderNames[email] { return name }
-        let name = try? await gmail(email).senderName()
-        senderNames[email] = name
-        return name ?? ""
     }
 
     func discard(_ key: ThreadKey) {
@@ -745,12 +772,13 @@ final class AppModel: ObservableObject {
     }
 
     private func deliver(_ key: ThreadKey) async {
-        guard sendTimers.removeValue(forKey: key) != nil, let mail = sending[key] else { return }
+        guard sendTimers.removeValue(forKey: key) != nil, var mail = sending[key] else { return }
         toast = Toast(text: "送信しています…")
         await saveTasks[key]?.value
+        if mail.signature.isEmpty { mail.signature = await signature(mail.account) }
         do {
             let api = try gmail(mail.account)
-            let mime = await mail.mime(senderName: name(mail.account), final: true)
+            let mime = await mail.mime(senderName: sender(mail.account).name, final: true)
             var id = draftIDs[key]
             if let old = id {
                 do { id = try await api.saveDraft(mime, thread: mail.threadID, id: old) }
@@ -760,6 +788,8 @@ final class AppModel: ObservableObject {
             draftIDs[key] = nil
             sending[key] = nil
             toast = Toast(text: "送信しました")
+            for a in mail.recipients { contacts.add(a, date: Date(), sent: true, account: mail.account) }
+            saveContacts()
             if selectedID == key || windows[key] != nil { load(key) }
             refresh(quiet: true)
         } catch {
@@ -809,8 +839,8 @@ final class AppModel: ObservableObject {
             notice = Notice(title: "Claude Desktop が見つかりません", detail: "claude.com/download から Mac 版を入れて、ログインしてください。")
             return
         }
-        let draft = outgoing[key]?.draft.text ?? ""
-        askedText[key] = draft
+        let draft = outgoing[key]?.draft.plain ?? ""
+        askedText[key] = outgoing[key]?.draft.text ?? ""
         continuedAsk = nil
         // 特定のチャットに指示を入れて開くリンクはないので、コピーして Claude を前に出す。
         if !anew, !alwaysInline, Self.extensionSeen != nil, let id = handoffs.continued(key) {
@@ -885,7 +915,7 @@ final class AppModel: ObservableObject {
         activity[key] = "下書きが入りました。確かめて送ってください"
     }
     private func prepare(_ key: ThreadKey) {
-        if outgoing[key] == nil, let thread = full[key], let message = thread.latest { outgoing[key] = Outgoing(.reply, to: message, in: thread) }
+        if outgoing[key] == nil, let thread = full[key], let message = thread.latest { outgoing[key] = Outgoing(.reply, to: message, in: thread); sign(key) }
         composing.insert(key)
     }
 
@@ -917,7 +947,7 @@ private struct Backend: BridgeBackend {
             let key = try self.key(handoffID)
             model.handoffs.didRead(handoffID)
             model.activity[key] = "Claude が読んでいます…"
-            return ReadMailResult(thread: thread, knowledge: model.knowledge(), draft: model.outgoing[key]?.draft.text ?? "")
+            return ReadMailResult(thread: thread, knowledge: model.knowledge(), draft: model.outgoing[key]?.draft.plain ?? "")
         }
     }
 

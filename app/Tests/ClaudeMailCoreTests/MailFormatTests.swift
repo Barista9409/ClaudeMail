@@ -29,6 +29,26 @@ final class MailFormatTests: XCTestCase {
         XCTAssertNotNil(f.problem)
     }
 
+    func testUnsubscribeAndAllDayInvite() {
+        XCTAssertEqual(Unsubscribe(header: "<https://a.example/u?x=1>, <mailto:u@a.example>", post: "List-Unsubscribe=One-Click"), .oneClick(URL(string: "https://a.example/u?x=1")!))
+        XCTAssertEqual(Unsubscribe(header: "<https://a.example/u>", post: ""), .page(URL(string: "https://a.example/u")!))
+        XCTAssertNil(Unsubscribe(header: "<http://a.example/u>, <javascript:x>", post: "List-Unsubscribe=One-Click"))
+        let ics = "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VTIMEZONE\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\nBEGIN:VEVENT\r\nUID:u\r\nDTSTART;VALUE=DATE:20270105\r\nSUMMARY:長い\r\n 題名\r\nBEGIN:VALARM\r\nSUMMARY:x\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR"
+        let i = Invite(ics: ics)
+        XCTAssertEqual(i?.title, "長い題名")
+        XCTAssertEqual(i?.allDay, true)
+        XCTAssertNil(Invite(ics: ics.replacingOccurrences(of: "REQUEST", with: "REPLY")))
+    }
+
+    func testClaudeKeepsImages() {
+        var d = Draft(text: "前\n\u{FFFC}", styles: [DraftStyle(range: NSRange(location: 2, length: 1), image: "a")], images: ["a": DraftImage(type: "image/png", data: Data())])
+        d.insertFromClaude("新しい文")
+        XCTAssertEqual(d.plain, "新しい文\n［画像］")
+        XCTAssertEqual(d.styles, [DraftStyle(range: NSRange(location: 5, length: 1), image: "a")])
+        d.restore()
+        XCTAssertEqual(d.text, "前\n\u{FFFC}")
+    }
+
     /// 別の実装（Python の email）で読み、文字と添付が崩れないことを確かめる。
     func testMIMEReadByPython() throws {
         var o = Outgoing(account: "me@example.com")

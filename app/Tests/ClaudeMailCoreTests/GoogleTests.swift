@@ -22,10 +22,10 @@ final class GoogleTests: XCTestCase {
     }
     override func tearDown() { server.terminate() }
 
-    private func signIn() async throws -> GoogleSession {
+    private func signIn(settings: Bool = false, hint: String? = nil) async throws -> GoogleSession {
         let endpoints = GoogleEndpoints(testServer: base)
         let listener = try LoopbackListener()
-        let flow = OAuthSignIn(client: client, endpoints: endpoints, port: listener.port)
+        let flow = OAuthSignIn(client: client, endpoints: endpoints, port: listener.port, settings: settings, hint: hint)
         async let path = listener.wait(seconds: 10)
         _ = try await URLSession.shared.data(from: flow.url)
         let tokens = try await flow.finish(callback: try await path)
@@ -42,7 +42,7 @@ final class GoogleTests: XCTestCase {
         let address = try await GmailAPI.address(of: session)
         XCTAssertEqual(address, "hana@example.com")
         let gmail = GmailAPI(session: session, account: address)
-        let name = try await gmail.senderName()
+        let name = try await gmail.sender().name
         XCTAssertEqual(name, "はな")
         let labels = try await gmail.labels()
         XCTAssertEqual(labels.first { $0.id == "INBOX" }?.unread, 1)
@@ -92,6 +92,89 @@ final class GoogleTests: XCTestCase {
         XCTAssertEqual((user["drafts"] as? [Any])?.count, 0)
         let sent = try await gmail.thread("wallpaper")
         XCTAssertTrue(sent.messages.last!.text.contains("> いつもお世話に"))
+    }
+
+    /// 飾りと画像の付いた文を保存し、読み戻しても崩れない。
+    func testRichDraftRoundTrip() async throws {
+        let gmail = GmailAPI(session: try await signIn(), account: "hana@example.com")
+        let sender = try await gmail.sender()
+        XCTAssertTrue(sender.signature.contains("電話は夕方に"))
+        var mail = Outgoing(account: "hana@example.com")
+        mail.to = "b@example.com"
+        mail.signature = sender.signature
+        let text = "太字と赤\n<b> & リンク\n\u{FFFC}", styles = [
+            DraftStyle(range: NSRange(location: 0, length: 2), bold: true), DraftStyle(range: NSRange(location: 3, length: 1), italic: true, underline: true, color: "#B3261E"),
+            DraftStyle(range: NSRange(location: 11, length: 3), link: "https://example.com/?a=1&b=2"), DraftStyle(range: NSRange(location: 15, length: 1), image: "pic@cm")]
+        mail.draft = Draft(text: text, styles: styles, images: ["pic@cm": DraftImage(type: "image/png", data: Data([1, 2, 3]))])
+        _ = try await gmail.saveDraft(mail.mime(senderName: "", final: false), thread: nil, id: nil)
+        let key = try await gmail.list(.system("DRAFT"), query: "", page: nil).threads[0].threadID
+        let thread = try await gmail.thread(key)
+        let back = Outgoing(resuming: thread.messages[0], in: thread)
+        XCTAssertEqual(back.draft.text, text)
+        XCTAssertEqual(back.draft.styles, styles)
+        XCTAssertEqual(thread.messages[0].inlineImages.map(\.contentID), ["pic@cm"])
+        XCTAssertFalse(thread.messages[0].html!.contains("夕方"), "署名は送るときに付ける")
+        let final = String(decoding: mail.mime(senderName: "", final: true), as: UTF8.self)
+        XCTAssertTrue(final.contains("multipart/related") && final.contains("multipart/alternative"))
+    }
+
+    func testLabelsContactsAndNews() async throws {
+        let gmail = GmailAPI(session: try await signIn(), account: "hana@example.com")
+        try await gmail.createLabel("家計")
+        let made = try await gmail.labels().first { $0.name == "家計" }
+        try await gmail.renameLabel(try XCTUnwrap(made?.id), to: "お金")
+        let names = try await gmail.labels().map(\.name)
+        XCTAssertTrue(names.contains("お金") && !names.contains("家計"))
+
+        var book = ContactBook()
+        for s in try await gmail.sentRecipients(skipping: book.scanned) { book.addSent(id: s.id, recipients: s.to, date: s.date, account: gmail.account) }
+        XCTAssertEqual(book.suggest("club@example.or").count, 0, "打ち終えた宛先は替えない")
+        XCTAssertEqual(book.suggest("a@b.jp, 写真").map(\.completion), ["a@b.jp, 写真クラブ <club@example.org>, "])
+        let again = try await gmail.sentRecipients(skipping: book.scanned)
+        XCTAssertTrue(again.isEmpty)
+
+        let (now, new) = try await gmail.unread(known: [:])
+        XCTAssertEqual(new.map(\.threadID), ["wallpaper"])
+        let next = try await gmail.unread(known: now)
+        XCTAssertTrue(next.new.isEmpty)
+        let news = try await gmail.thread("news")
+        XCTAssertEqual(news.messages[0].unsubscribe, .mail(to: "stop@example.org", subject: "stop"))
+    }
+
+    /// 振り分けと自動返信は、追加の許可があるときだけ変えられる。
+    func testMailSettings() async throws {
+        let plain = GmailAPI(session: try await signIn(), account: "hana@example.com")
+        let old = try await plain.filters()
+        XCTAssertEqual(old[0].condition, "差出人：library@example.org")
+        XCTAssertEqual(old[0].effect([]), "スターを付ける、迷惑メールにしない")
+        do { try await plain.deleteFilter("f1"); XCTFail() } catch let e as GoogleError { XCTAssertEqual(e.kind, .needsPermission) }
+        let gmail = GmailAPI(session: try await signIn(settings: true, hint: "hana@example.com"), account: "hana@example.com")
+        try await gmail.createFilter(MailFilter(criteria: .init(subject: "請求"), action: .init(add: ["Label_1"], remove: ["INBOX"])))
+        try await gmail.deleteFilter("f1")
+        let left = try await gmail.filters()
+        XCTAssertEqual(left.map(\.condition), ["件名：請求"])
+        var a = try await gmail.autoReply()
+        XCTAssertFalse(a.on)
+        (a.on, a.subject, a.body, a.start) = (true, "不在です", "戻ったら返事をします。", Date(timeIntervalSince1970: 1_800_000_000))
+        try await gmail.setAutoReply(a)
+        let saved = try await gmail.autoReply()
+        XCTAssertEqual(saved, a)
+    }
+
+    func testInvite() async throws {
+        let session = try await signIn(hint: "hana@work.example")
+        let thread = try await GmailAPI(session: session, account: "hana@work.example").thread("invite")
+        let invite = try XCTUnwrap(thread.messages[0].invite)
+        XCTAssertEqual([invite.title, invite.place, invite.organizer], ["新年の顔合わせ", "会議室A, 3階", "営業部 小林"])
+        XCTAssertEqual(invite.end.timeIntervalSince(invite.start), 3600)
+        let api = CalendarAPI(session: session, account: "hana@work.example")
+        let before = try await api.answer(to: invite.uid)
+        XCTAssertNil(before)
+        try await api.answer(.accepted, to: invite.uid)
+        let after = try await api.answer(to: invite.uid)
+        XCTAssertEqual(after, .accepted)
+        let events = try await debug()[1]["events"] as? [String: [[String: Any]]]
+        XCTAssertEqual((events?["hana@work.example"]?[0]["attendees"] as? [[String: Any]])?.count, 2, "ほかの参加者は消えない")
     }
 
     func testCalendar() async throws {

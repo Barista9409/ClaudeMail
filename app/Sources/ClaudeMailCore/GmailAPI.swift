@@ -9,7 +9,7 @@ public struct GmailAPI: Sendable {
 
     public init(session: GoogleSession, account: String) { self.session = session; self.account = account }
 
-    private func url(_ path: String, _ query: [(String, String)] = [], upload: Bool = false) -> URL {
+    func url(_ path: String, _ query: [(String, String)] = [], upload: Bool = false) -> URL {
         Self.url(session.endpoints, path, query, upload: upload)
     }
     private static func url(_ e: GoogleEndpoints, _ path: String, _ query: [(String, String)] = [], upload: Bool = false) -> URL {
@@ -19,15 +19,6 @@ public struct GmailAPI: Sendable {
     public static func address(of session: GoogleSession) async throws -> String {
         struct Profile: Decodable { var emailAddress: String }
         return try await session.json(Profile.self, url(session.endpoints, "profile")).emailAddress
-    }
-
-    /// 送信者として出る名前。
-    public func senderName() async throws -> String {
-        struct Reply: Decodable {
-            struct Item: Decodable { var displayName: String?; var isPrimary: Bool? }
-            var sendAs: [Item]?
-        }
-        return try await session.json(Reply.self, url("settings/sendAs")).sendAs?.first { $0.isPrimary == true }?.displayName ?? ""
     }
 
     // MARK: ラベル
@@ -74,7 +65,7 @@ public struct GmailAPI: Sendable {
         return Page(threads: threads.compactMap { $0 }.filter { folder != .archive || folder.holds($0.labels) }, next: reply.nextPageToken)
     }
 
-    private func summary(_ id: String) async throws -> MailThread {
+    func summary(_ id: String) async throws -> MailThread {
         let headers = ["From", "To", "Subject", "Date"].map { ("metadataHeaders", $0) }
         return try await session.json(ThreadDTO.self, url("threads/\(id)", [("format", "metadata")] + headers)).thread(account)
     }
@@ -193,11 +184,15 @@ private extension ThreadDTO.Part {
 
 extension ThreadDTO.Message {
     var mail: MailMessage {
-        var text: String?, html: String?, files: [MailAttachment] = [], images: [InlineImage] = []
+        var text: String?, html: String?, files: [MailAttachment] = [], images: [InlineImage] = [], ics: String?, icsFile: MailAttachment?
         func walk(_ part: ThreadDTO.Part) {
             let type = (part.mimeType ?? "").lowercased()
             let name = part.filename ?? ""
+            if type == "text/calendar", let data = part.body?.data.flatMap({ Data(base64URL: $0) }) { ics = Self.decode(data) }
             if let attachment = part.body?.attachmentId {
+                if ["text/calendar", "application/ics"].contains(type) {
+                    icsFile = MailAttachment(messageID: id, partID: part.partId ?? "", attachmentID: attachment, name: name, type: type, size: part.body?.size ?? 0)
+                }
                 let cid = part.header("Content-ID").trimmingCharacters(in: CharacterSet(charactersIn: "<> "))
                 if !cid.isEmpty, type.hasPrefix("image/") { images.append(InlineImage(contentID: cid, attachmentID: attachment, type: type)) }
                 if cid.isEmpty || !type.hasPrefix("image/") || part.header("Content-Disposition").lowercased().hasPrefix("attachment") {
@@ -218,7 +213,9 @@ extension ThreadDTO.Message {
             date: Date(timeIntervalSince1970: (Double(internalDate ?? "") ?? 0) / 1000), labels: Set(labelIds ?? []),
             messageID: header("Message-ID"), references: header("References"),
             text: (text ?? html.map(HTMLText.plain) ?? "").replacingOccurrences(of: "\r\n", with: "\n"),
-            html: html, attachments: files, inlineImages: images)
+            html: html, attachments: files, inlineImages: images,
+            invite: ics.flatMap(Invite.init(ics:)), inviteFile: ics == nil ? icsFile : nil,
+            unsubscribe: Unsubscribe(header: header("List-Unsubscribe"), post: header("List-Unsubscribe-Post")))
     }
 
     private static func decode(_ data: Data) -> String {

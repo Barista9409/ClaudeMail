@@ -68,7 +68,7 @@ enum SelfTest {
             model.move(model.targets, to: .archive)
             await until { model.lastUndo != nil && !model.visibleThreads.contains { $0.id == trip || $0.id == wallpaper } }
             model.open(.archive)
-            await until { model.visibleThreads.count == 3 }
+            await until { model.visibleThreads.count == 4 }
             await pause(1)
             shoot("archive")
             model.lastUndo?()
@@ -110,13 +110,48 @@ enum SelfTest {
             await until { model.calendar.events.contains { $0.title == "試験の予定" } }
             model.screen = .mail
 
-            for (name, view) in [("accounts", AnyView(SettingsView()))] {
-                let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 640), styleMask: [.titled], backing: .buffered, defer: false)
+            // 招待に返事をする。
+            let invited = ThreadKey(account: "hana@work.example", id: "invite")
+            model.open(.archive)
+            await until { model.visibleThreads.contains { $0.id == invited } }
+            model.select(invited)
+            await until { model.selected?.messages[0].invite != nil }
+            await model.answer(.accepted, model.selected!.messages[0].invite!, account: invited.account)
+            await until { model.answers["hana@work.example/invite-1@example.net"] == .accepted }
+            await pause(1)
+            shoot("invite")
+            model.open(.system("INBOX"))
+
+            // ラベルを作る。届いたメールを知らせる。
+            model.makeLabel("家/学校", "hana@example.com")
+            await until { model.labels["hana@example.com"]?.contains { $0.name == "家/学校" } == true }
+            let google = ProcessInfo.processInfo.environment["CLAUDEMAIL_FAKE_GOOGLE"] ?? "0"
+            _ = try? await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(google)/debug/arrive")!)
+            model.refresh(quiet: true)
+            await until { Notifier.shared.told == ["今とどいたメール"] && model.visibleThreads.contains { $0.threadID == "arrived" } }
+
+            // 添付をその場で見るファイルと、印刷の中身。
+            let paper = model.full[wallpaper]!.messages[0]
+            let looked = await model.preview(paper.attachments[0], account: wallpaper.account)
+            precondition(looked?.lastPathComponent == "見積書.pdf" && FileManager.default.fileExists(atPath: looked!.path))
+            let pdf = folder!.appendingPathComponent("print.pdf")
+            model.printMail(paper, account: wallpaper.account, in: main, to: pdf)
+            await until { FileManager.default.fileExists(atPath: pdf.path) }
+            await pause(1)
+
+            // 振り分けの設定は、許可を足してから開く。
+            model.addAccount(hint: "hana@example.com", settings: true)
+            await until { model.settingsAccounts.contains("hana@example.com") && !model.signingIn }
+            for name in ["accounts", "mail", "automatic", "claude"] {
+                model.settingsTab = name
+                if name == "automatic" { model.filterFrom = ThreadKey(account: "hana@example.com", id: "midori@example.net") }
+                let view = SettingsView()
+                let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 680), styleMask: [.titled], backing: .buffered, defer: false)
                 window.isReleasedWhenClosed = false
                 window.contentView = NSHostingView(rootView: view.environmentObject(model))
                 window.orderFront(nil)
-                await pause(1)
-                shoot(name, window: window)
+                await pause(2)
+                shoot("settings-\(name)", window: window)
                 window.close()
             }
 
@@ -146,9 +181,35 @@ enum SelfTest {
             model.composeNew()
             await pause(1)
             shoot("new")
+            // 宛先の候補を出し、Enter で選ぶ。
+            if let field = addressField("宛先", in: main?.contentView) {
+                main?.makeFirstResponder(field)
+                (field.currentEditor() as? NSTextView)?.insertText("写真", replacementRange: NSRange(location: 0, length: 0))
+                await pause(1)
+                shoot("suggest")
+                (field.currentEditor() as? NSTextView)?.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+            }
+            await until { model.newKey.flatMap { model.outgoing[$0]?.to } == "写真クラブ <club@example.org>, " }
             // 書きかけを保存し、下書きの一覧から開くと、すぐ続きを書ける。
             let new = model.newKey!
-            model.edit(new) { $0.to = "club@example.org"; $0.subject = "新年会"; $0.draft = Draft(text: "少し遅れて行きます。") }
+            model.edit(new) { $0.subject = "新年会"; $0.draft = Draft(text: "少し遅れて行きます。\n場所はここです：地図\n") }
+            await pause(1)
+            // 太字、色、リンク、画像。
+            if let view = find(in: main?.contentView), let editor = view.delegate as? DraftEditor.Coordinator {
+                let text = view.string as NSString
+                view.setSelectedRange(text.range(of: "少し遅れて"))
+                editor.toggleBold()
+                editor.apply { $0.color = "#B3261E" }
+                view.setSelectedRange(text.range(of: "地図"))
+                editor.apply { $0.link = "https://example.org/map" }
+                view.setSelectedRange(NSRange(location: text.length, length: 0))
+                editor.add(NSImage(size: NSSize(width: 240, height: 120), flipped: false) { NSColor.systemTeal.setFill(); $0.fill(); return true })
+                view.insertText("\n以上です。", replacementRange: view.selectedRange())
+            }
+            await pause(1)
+            shoot("rich")
+            let draft = model.outgoing[new]!.draft
+            precondition(draft.images.count == 1 && draft.styles.count == 3 && draft.styles[0].bold && draft.styles[0].color != nil, "\(draft.styles)")
             await until { model.saved[new] != nil }
             model.open(.system("DRAFT"))
             await until { model.visibleThreads.count == 1 }
@@ -201,6 +262,13 @@ enum SelfTest {
     private static func mark(_ name: String) { try? Data().write(to: folder!.appendingPathComponent(name)) }
 
     private static var main: NSWindow? { NSApp.windows.first { $0.identifier?.rawValue.contains("main") == true } }
+
+    private static func addressField(_ label: String, in view: NSView?) -> NSTextField? {
+        guard let view else { return nil }
+        if let hit = view as? NSTextField, hit.accessibilityLabel() == label { return hit }
+        for child in view.subviews { if let hit = addressField(label, in: child) { return hit } }
+        return nil
+    }
 
     private static func find(in view: NSView?) -> NSTextView? {
         guard let view else { return nil }
