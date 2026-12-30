@@ -1,0 +1,26 @@
+name: 調べもの
+on:
+  push:
+    paths: [".diag/**"]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          node test/fake-google.mjs 8765 & sleep 1
+          sw_vers; swiftc -O .diag/main.swift -o d
+          L='<key>NSAllowsLocalNetworking</key><true/>'; W='<key>NSAllowsArbitraryLoadsInWebContent</key><true/>'; A='<key>NSAllowsArbitraryLoads</key><true/>'
+          i=0
+          for ats in "" "$L" "$L$W" "$A" "$W"; do
+            i=$((i+1)); B=v$i.app/Contents; mkdir -p $B/MacOS; cp d $B/MacOS/d
+            echo "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>test.v$i</string><key>CFBundleExecutable</key><string>d</string><key>CFBundlePackageType</key><string>APPL</string><key>NSAppTransportSecurity</key><dict>$ats</dict></dict></plist>" > $B/Info.plist
+            codesign --force --sign - v$i.app
+            (echo "=== v$i $ats"; ./$B/MacOS/d 2>&1) > out$i &
+            pids="$pids $!"
+          done
+          wait $pids; cat out*
+          log show --last 3m --style compact --predicate 'process CONTAINS "WebKit.Networking"' 2>/dev/null | grep -i "error\|fail\|ATS\|blocked" | cut -c1-300 | head -60
