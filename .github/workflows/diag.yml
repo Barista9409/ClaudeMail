@@ -1,0 +1,25 @@
+name: 調べもの
+on:
+  push:
+    paths: [".diag/**"]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: |
+          sed -i '' 's/allowRemote: remote).id(remote)/allowRemote: remote)/' app/Sources/ClaudeMail/MailViews.swift
+          git diff --stat
+          scripts/build-app.sh > build.log 2>&1 || { tail -30 build.log; exit 1; }
+          scripts/check-app.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: 画面
+          path: app/dist/shots
