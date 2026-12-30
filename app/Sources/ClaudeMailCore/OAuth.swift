@@ -8,7 +8,7 @@ import CryptoKit
 
 /// 画面にそのまま出せる、日本語の説明付きのエラー。
 public struct GoogleError: Error, Equatable, LocalizedError {
-    public enum Kind: Equatable { case signInAgain, network, notFound, needsPermission, other }
+    public enum Kind: Equatable { case signInAgain, network, notFound, needsPermission, notEnabled, other }
     public var kind: Kind
     public var message: String
     public init(_ message: String, kind: Kind = .other) { self.message = message; self.kind = kind }
@@ -78,6 +78,8 @@ public struct OAuthSignIn {
     ]
     /// 振り分けと自動返信を変えるときだけ要る許可。
     public static let settingsScope = "https://www.googleapis.com/auth/gmail.settings.basic"
+    /// 予定に付いたファイルを、アプリの中で見るときだけ要る許可。
+    public static let driveScope = "https://www.googleapis.com/auth/drive.readonly"
     let scopes: [String]
     let hint: String?
     let client: OAuthClient
@@ -86,8 +88,8 @@ public struct OAuthSignIn {
     let state = Self.random()
     let verifier = Self.random() + Self.random()
 
-    public init(client: OAuthClient, endpoints: GoogleEndpoints, port: UInt16, settings: Bool = false, hint: String? = nil) {
-        scopes = Self.scopes + (settings ? [Self.settingsScope] : [])
+    public init(client: OAuthClient, endpoints: GoogleEndpoints, port: UInt16, settings: Bool = false, drive: Bool = false, hint: String? = nil) {
+        scopes = Self.scopes + (settings ? [Self.settingsScope] : []) + (drive ? [Self.driveScope] : [])
         self.hint = hint
         self.client = client
         self.endpoints = endpoints

@@ -31,6 +31,7 @@ extension AppModel {
         signatures[email] = nil
         unreadSeen[email] = nil
         settingsAccounts.remove(email)
+        driveAccounts.remove(email)
     }
 
     // MARK: 宛先の候補
@@ -203,6 +204,21 @@ extension AppModel {
         } catch { fail("添付を開けませんでした", error); return nil }
     }
 
+    /// 予定に付いたファイルを、ドライブから読む。`small` なら、軽い画像だけ。
+    func driveFile(_ id: String, account: String, small: Bool) async throws -> URL? {
+        if let url = driveFiles[id] { return url }
+        guard let session = sessions[account] else { return nil }
+        let drive = DriveAPI(session: session)
+        let info = try await drive.info(id)
+        if small, !info.isImage || info.bytes > 15_000_000 { return nil }
+        let data = try await drive.data(id, info)
+        let folder = Self.previewFolder.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let url = try Self.write(data, as: info.fileName, in: folder)
+        driveFiles[id] = url
+        return url
+    }
+
     static func write(_ data: Data, as name: String, in folder: URL) throws -> URL {
         var name = name.components(separatedBy: CharacterSet(charactersIn: "/:\\\0").union(.newlines)).joined(separator: "_")
         while name.hasPrefix(".") { name.removeFirst() }
@@ -231,7 +247,7 @@ enum Ask {
         alert.messageText = title
         alert.informativeText = detail
         alert.addButton(withTitle: button)
-        alert.addButton(withTitle: "やめる")
+        alert.addButton(withTitle: "キャンセル")
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
         field.stringValue = value
         alert.accessoryView = field
@@ -245,8 +261,21 @@ enum Ask {
         alert.messageText = title
         alert.informativeText = detail
         alert.addButton(withTitle: button)
-        alert.addButton(withTitle: "やめる")
+        alert.addButton(withTitle: "キャンセル")
         return alert.runModal() == .alertFirstButtonReturn
+    }
+}
+
+extension Ask {
+    /// 選んだ番号。キャンセルなら nil。
+    static func choose(_ title: String, _ detail: String, _ options: [String]) -> Int? {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = detail
+        for o in options { alert.addButton(withTitle: o) }
+        alert.addButton(withTitle: "キャンセル").keyEquivalent = "\u{1b}"
+        let i = alert.runModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+        return options.indices.contains(i) ? i : nil
     }
 }
 

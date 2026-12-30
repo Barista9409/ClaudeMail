@@ -193,6 +193,7 @@ private struct Sidebar: View {
     }
 
     @ViewBuilder private var calendars: some View {
+        MiniMonth(calendar: calendar, picked: calendar.day) { calendar.day = $0 }.padding(.top, 10)
         ForEach(model.accounts) { a in
             heading(a.label)
             ForEach(calendar.calendars.filter { $0.account == a.email }) { c in
@@ -579,6 +580,7 @@ enum Dates {
     static func point(_ d: Date) -> String { text(d, "M月d日(E) H:mm") }
     static func day(_ d: Date) -> String { text(d, "M月d日(E)") }
     static func time(_ d: Date) -> String { text(d, "H:mm") }
+    static func full(_ d: Date) -> String { text(d, "yyyy年M月d日(E)") }
     static func month(_ d: Date) -> String { text(d, "yyyy年M月") }
     static func weekday(_ d: Date) -> String { text(d, "E") }
 }

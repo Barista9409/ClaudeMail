@@ -3,9 +3,9 @@ import SwiftUI
 
 @MainActor
 final class CalendarModel: ObservableObject {
-    enum Mode: String, CaseIterable { case week = "週", month = "月" }
+    enum Mode: String, CaseIterable { case day = "日", week = "週", month = "月" }
 
-    struct Form: Identifiable {
+    struct Form: Identifiable, Equatable {
         let id = UUID()
         var old: CalendarEvent?
         var title = ""
@@ -16,13 +16,31 @@ final class CalendarModel: ObservableObject {
         var place = ""
         var note = ""
         var calendar: String
-        var repeats = Repeat.none
-        var series = false
+        var rule: Recurrence?
+        /// 開いたときの決まり。
+        var oldRule: Recurrence?
+        /// 繰り返しの決まりを、まだ読めていない、または画面で扱えない。
+        var ruleState = RuleState.known
         var notify = true
     }
+    enum RuleState { case known, loading, complex }
 
-    @Published var mode = Mode.week { didSet { reload() } }
-    @Published var day = Date() { didSet { reload() } }
+    @Published var mode = Mode(rawValue: UserDefaults.standard.string(forKey: "calendarMode") ?? "") ?? .week {
+        didSet {
+            if !SelfTest.isOn { UserDefaults.standard.set(mode.rawValue, forKey: "calendarMode") }
+            row = nil
+            close()
+            fill()
+        }
+    }
+    @Published var day = Date() { didSet { row = nil; close(); fill() } }
+    /// 月の表示を 1 週ずつ送ったときの、いちばん上の週。
+    @Published private var row: Date?
+    /// 吹き出しで開いている予定。`CalendarEvent.id` と場所の組。
+    @Published var opened: String?
+    var closedAt = Date.distantPast
+    /// 空いた所を押して作りかけの予定。
+    @Published var quick: Form?
     @Published private(set) var calendars: [CalendarInfo] = []
     @Published private(set) var events: [CalendarEvent] = []
     @Published private(set) var loading = false
@@ -55,22 +73,37 @@ final class CalendarModel: ObservableObject {
         reload()
     }
     func calendar(_ id: String) -> CalendarInfo? { calendars.first { $0.id == id } }
-    func color(_ e: CalendarEvent) -> Color { Color(css: calendar(e.calendar)?.color) }
+    func color(_ e: CalendarEvent) -> String { e.color ?? calendar(e.calendar)?.color ?? "#0B5C7A" }
+    private func close() { opened = nil; quick = nil }
 
     // MARK: 期間
 
     var days: [Date] {
         let first: Date, count: Int
         switch mode {
-        case .week:
-            (first, count) = (math.dateInterval(of: .weekOfYear, for: day)!.start, 7)
+        case .day: (first, count) = (math.startOfDay(for: day), 1)
+        case .week: (first, count) = (math.dateInterval(of: .weekOfYear, for: day)!.start, 7)
         case .month:
             let month = math.dateInterval(of: .month, for: day)!.start
-            (first, count) = (math.dateInterval(of: .weekOfYear, for: month)!.start, 42)
+            (first, count) = (row ?? math.dateInterval(of: .weekOfYear, for: month)!.start, 42)
         }
-        return (0..<count).map { math.date(byAdding: .day, value: $0, to: first)! }
+        return (0..<count).map { plus($0, first) }
     }
-    func move(_ step: Int) { day = math.date(byAdding: mode == .week ? .weekOfYear : .month, value: step, to: day)! }
+    func plus(_ days: Int, _ date: Date) -> Date { math.date(byAdding: .day, value: days, to: date)! }
+    /// 見出しに出し、濃く見せる月。
+    var month: Date { row.map { plus(17, $0) } ?? day }
+    func move(_ step: Int) {
+        let from = mode == .month ? month : day
+        day = math.date(byAdding: mode == .day ? .day : mode == .week ? .weekOfYear : .month, value: step, to: from)!
+    }
+    /// 月の表示を、週の単位で上下に送る。
+    func roll(_ weeks: Int) {
+        guard mode == .month, weeks != 0 else { return }
+        row = plus(weeks * 7, days[0])
+        close()
+        fill()
+    }
+    func open(_ date: Date, _ new: Mode) { day = date; mode = new }
 
     func events(on date: Date, allDay: Bool? = nil) -> [CalendarEvent] {
         let next = math.date(byAdding: .day, value: 1, to: date)!
@@ -84,12 +117,28 @@ final class CalendarModel: ObservableObject {
 
     // MARK: 読み書き
 
+    /// 読み込んである期間。
+    private var loaded: ClosedRange<Date>?
+    private var waiting: Task<Void, Never>?
+
+    /// 見える範囲が、読み込んだ範囲から出たときだけ読む。続けて送っている間は待つ。
+    private func fill() {
+        let days = days
+        if let loaded, loaded.contains(days[0]), loaded.contains(days[days.count - 1]) { return }
+        waiting?.cancel()
+        waiting = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(150))
+            if !Task.isCancelled { self?.reload() }
+        }
+    }
+
     func reload() {
         generation += 1
         let now = generation
         guard !apis.isEmpty else { events = []; loading = false; return }
         let days = days
-        let (from, to) = (days[0], math.date(byAdding: .day, value: 1, to: days[days.count - 1])!)
+        // 前後も読んでおき、送ったときにすぐ出す。
+        let (from, to) = (plus(-28, days[0]), plus(29, days[days.count - 1]))
         loading = true
         Task {
             var found: [CalendarEvent] = [], failed: Error?
@@ -109,67 +158,144 @@ final class CalendarModel: ObservableObject {
             }
             guard now == generation else { return }
             events = found.sorted { ($0.start, $1.end) < ($1.start, $0.end) }
+            loaded = failed == nil ? from...plus(-1, to) : nil
             problem = failed.map { $0.localizedDescription }
             loading = false
         }
     }
 
-    func new(at start: Date? = nil, allDay: Bool = false) {
-        guard let c = calendars.first(where: { $0.canEdit && $0.isPrimary }) ?? calendars.first(where: \.canEdit) else { return }
-        let base = start ?? math.date(bySettingHour: min(math.component(.hour, from: Date()) + 1, 23), minute: 0, second: 0, of: day)!
-        form = Form(allDay: allDay, start: base, end: allDay ? base : base.addingTimeInterval(3600), calendar: c.id)
+    /// 新しい予定の中身。最後に使ったカレンダーを選んでおく。
+    private func blank(_ start: Date, _ end: Date, allDay: Bool) -> Form? {
+        let last = UserDefaults.standard.string(forKey: "lastCalendar")
+        let list = calendars.filter(\.canEdit)
+        guard let c = list.first(where: { $0.id == last }) ?? list.first(where: \.isPrimary) ?? list.first else { return nil }
+        return Form(allDay: allDay, start: start, end: end, calendar: c.id)
+    }
+    /// 空いた所を押したとき。その場に小さな入力欄を出す。
+    func begin(_ start: Date, _ end: Date, allDay: Bool) {
+        // 吹き出しの外を押して閉じただけのときは、作らない。
+        guard Date().timeIntervalSince(closedAt) > 0.4 else { return }
+        opened = nil
+        quick = blank(start, end, allDay: allDay)
+    }
+    func new() {
+        close()
+        let now = Date()
+        let hour = min(math.component(.hour, from: now) + 1, 23)
+        let start = math.date(bySettingHour: hour, minute: 0, second: 0, of: mode == .month && !math.isDate(day, equalTo: month, toGranularity: .month) ? month : day)!
+        form = blank(start, start.addingTimeInterval(3600), allDay: false)
     }
 
     func edit(_ e: CalendarEvent) {
-        form = filled(e)
+        close()
+        // 吹き出しが閉じてから開く。
+        later { self.form = self.filled(e) }
+    }
+    func expand(_ f: Form) {
+        close()
+        later { self.form = f }
+    }
+    private func later(_ work: @escaping @MainActor () -> Void) {
+        Task { try? await Task.sleep(for: .milliseconds(200)); work() }
     }
     private func filled(_ e: CalendarEvent) -> Form {
-        Form(old: e, title: e.title, allDay: e.allDay, start: e.start,
-                    end: e.allDay ? math.date(byAdding: .day, value: -1, to: e.end)! : e.end,
-                    place: e.place, note: HTMLText.plain(e.note.replacingOccurrences(of: "\n", with: "<br>")), calendar: e.calendar)
+        Form(old: e, title: e.title, allDay: e.allDay, start: e.start, end: e.allDay ? plus(-1, e.end) : e.end,
+             place: e.place, note: e.plainNote, calendar: e.calendar, ruleState: e.seriesID == nil ? .known : .loading)
+    }
+    /// 繰り返しの決まり。読めないときは `.complex`。
+    func rule(of e: CalendarEvent) async -> (Recurrence?, RuleState) {
+        guard e.seriesID != nil, let c = calendar(e.calendar), let api = apis[c.account] else { return (nil, .known) }
+        let rule = try? await api.rule(of: e, in: c)
+        return (rule, rule == nil ? .complex : .known)
     }
 
-    func canMove(_ e: CalendarEvent) -> Bool { calendar(e.calendar)?.canEdit == true && !isBanner(e) }
+    func canMove(_ e: CalendarEvent) -> Bool { calendar(e.calendar)?.canEdit == true }
 
-    /// ドラッグで日時を動かす。繰り返しと、参加者がいる予定は、範囲や知らせ方を選べるよう入力画面を開く。
-    func shift(_ e: CalendarEvent, days: Int, minutes: Int) {
-        guard days != 0 || minutes != 0, let day = math.date(byAdding: .day, value: days, to: e.start) else { return }
+    /// ドラッグで日時を動かす。`longer` は、終わりだけを動かす分。
+    func shift(_ e: CalendarEvent, days: Int, minutes: Int, longer: Int = 0) {
+        guard days != 0 || minutes != 0 || longer != 0 else { return }
         var f = filled(e)
-        f.start = day.addingTimeInterval(Double(minutes) * 60)
-        f.end = f.start.addingTimeInterval(e.end.timeIntervalSince(e.start))
-        guard e.seriesID == nil, e.guests.isEmpty else { form = f; return }
+        f.start = plus(days, e.start).addingTimeInterval(Double(minutes) * 60)
+        f.end = e.allDay ? plus(days, f.end) : f.start.addingTimeInterval(max(e.end.timeIntervalSince(e.start) + Double(longer) * 60, 900))
+        guard e.seriesID == nil, e.guests.isEmpty else { return commit(f) }
         var moved = e
-        (moved.start, moved.end) = (f.start, f.end)
+        (moved.start, moved.end) = (f.start, e.allDay ? plus(1, f.end) : f.end)
         if let i = events.firstIndex(of: e) { events[i] = moved }
-        save(f)
-        say("「\(e.title)」を \(Dates.point(f.start)) に動かしました") { [weak self] in
+        save(f, scope: .one)
+        say("「\(e.title)」を \(e.allDay ? Dates.day(f.start) : Dates.point(f.start)) に\(longer == 0 ? "動かしました" : "合わせました")") { [weak self] in
             guard let self else { return }
-            f.old = moved
-            (f.start, f.end) = (e.start, e.end)
-            self.save(f)
+            var back = self.filled(e)
+            back.old = moved
+            self.save(back, scope: .one)
         }
     }
 
-    func save(_ f: Form) {
+    func ruleChanged(_ f: Form) -> Bool {
+        guard f.ruleState == .known else { return false }
+        guard let old = f.old else { return f.rule != nil }
+        return f.rule != f.oldRule?.moved(from: old.start, to: f.start, calendar: math)
+    }
+
+    /// 保存する。繰り返しの予定は、変える範囲を尋ねる。
+    func commit(_ f: Form) {
+        guard let old = f.old, old.seriesID != nil else {
+            var f = f
+            if let old = f.old, !old.guests.isEmpty, form == nil {
+                guard let answer = Ask.choose("参加者に知らせますか？", "\(old.guests.count) 人の参加者がいる予定です。", ["知らせて保存", "知らせずに保存"]) else { return }
+                f.notify = answer == 0
+            }
+            return save(f, scope: .one)
+        }
+        // 決まりやカレンダーを変えるときは、1 回だけを変えることはできない。
+        var scopes: [(String, SeriesScope)] = [("この予定", .one), ("これ以降のすべての予定", .following), ("すべての予定", .all)]
+        if f.calendar != old.calendar { scopes = [("すべての予定", .all)] } else if ruleChanged(f) { scopes.removeFirst() }
+        guard let i = Ask.choose("定期的な予定の変更", "どこまで変えますか？" + (old.guests.isEmpty ? "" : f.notify ? "参加者にメールで知らせます。" : "参加者には知らせません。"), scopes.map(\.0)) else { return }
+        save(f, scope: scopes[i].1)
+    }
+
+    func save(_ f: Form, scope: SeriesScope) {
         guard let c = calendar(f.calendar), let api = apis[c.account] else { return }
         var e = f.old ?? CalendarEvent(calendar: c.id, eventID: "", title: "", start: f.start, end: f.end, allDay: f.allDay)
         e.title = f.title.trimmingCharacters(in: .whitespaces)
         if e.title.isEmpty { e.title = "（タイトルなし）" }
         e.place = f.place
         // 書式付きのメモは、直したときだけ置き換える。
-        if f.old == nil || f.note != HTMLText.plain((f.old?.note ?? "").replacingOccurrences(of: "\n", with: "<br>")) { e.note = f.note }
+        if f.old == nil || f.note != f.old?.plainNote { e.note = f.note }
         e.allDay = f.allDay
         e.start = f.allDay ? math.startOfDay(for: f.start) : f.start
-        e.end = f.allDay ? math.date(byAdding: .day, value: 1, to: math.startOfDay(for: f.end))! : f.end
-        run("予定を保存できませんでした") {
-            if let old = f.old { try await api.update(old, to: e, series: f.series, notify: f.notify && !old.guests.isEmpty, in: c) }
-            else { try await api.create(e, repeats: f.repeats, in: c) }
+        e.end = f.allDay ? plus(1, math.startOfDay(for: f.end)) : f.end
+        let changed = ruleChanged(f)
+        run("予定を保存できませんでした") { [self] in
+            guard let old = f.old, let from = calendar(old.calendar) else {
+                try await api.create(e, rule: f.rule, in: c)
+                UserDefaults.standard.set(c.id, forKey: "lastCalendar")
+                return
+            }
+            let notify = f.notify && !old.guests.isEmpty
+            try await api.update(old, to: e, scope: scope, rule: changed ? .set(f.rule) : .keep, notify: notify, in: from)
+            if from.id != c.id { try await api.move(old, from: from, to: c, notify: notify) }
         }
     }
 
-    func delete(_ f: Form) {
-        guard let old = f.old, let c = calendar(old.calendar), let api = apis[c.account] else { return }
-        run("予定を削除できませんでした") { try await api.delete(old, series: f.series, notify: f.notify && !old.guests.isEmpty, in: c) }
+    /// 消す範囲と、参加者に知らせるかを尋ねてから消す。
+    func askDelete(_ e: CalendarEvent) {
+        var scope = SeriesScope.one, notify = false
+        if e.seriesID != nil {
+            guard let i = Ask.choose("定期的な予定の削除", "「\(e.title)」を、どこまで削除しますか？", ["この予定", "これ以降のすべての予定", "すべての予定"]) else { return }
+            scope = [.one, .following, .all][i]
+        }
+        if !e.guests.isEmpty {
+            guard let i = Ask.choose("「\(e.title)」を削除しますか？", "\(e.guests.count) 人の参加者がいます。", ["知らせて削除", "知らせずに削除"]) else { return }
+            notify = i == 0
+        } else if e.seriesID == nil {
+            guard Ask.sure("「\(e.title)」を削除しますか？", "Google カレンダーからも消えます。", button: "削除") else { return }
+        }
+        delete(e, scope: scope, notify: notify)
+    }
+    func delete(_ e: CalendarEvent, scope: SeriesScope, notify: Bool) {
+        guard let c = calendar(e.calendar), let api = apis[c.account] else { return }
+        close()
+        run("予定を削除できませんでした") { try await api.delete(e, scope: scope, notify: notify, in: c) }
     }
 
     private func run(_ failure: String, _ work: @escaping () async throws -> Void) {
@@ -179,11 +305,12 @@ final class CalendarModel: ObservableObject {
             do {
                 try await work()
                 form = nil
+                quick = nil
                 reload()
             } catch {
                 problem = nil
                 formError = error.localizedDescription
-                if form == nil { report(failure, error); reload() }
+                if form == nil, quick == nil { report(failure, error); reload() }
             }
         }
     }
@@ -191,7 +318,16 @@ final class CalendarModel: ObservableObject {
 }
 
 extension Color {
-    init(css: String?) {
-        self.init(hex: css.flatMap { UInt32($0.drop { $0 == "#" }, radix: 16) } ?? 0x0B5C7A)
+    private static func number(_ css: String?) -> UInt32 { css.flatMap { UInt32($0.drop { $0 == "#" }, radix: 16) } ?? 0x0B5C7A }
+    init(css: String?) { self.init(hex: Self.number(css)) }
+    /// その色の上で読みやすい文字の色。
+    static func text(on css: String?) -> Color {
+        let n = number(css)
+        func part(_ shift: UInt32) -> Double {
+            let v = Double(n >> shift & 0xFF) / 255
+            return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+        }
+        let light = 0.2126 * part(16) + 0.7152 * part(8) + 0.0722 * part(0)
+        return light < 0.3 ? .white : Theme.ink
     }
 }

@@ -101,6 +101,12 @@ final class AppModel: ObservableObject {
     @Published var settingsTab = "accounts"
     /// 振り分けを足したい差出人。
     @Published var filterFrom: ThreadKey?
+    /// 予定に付いたファイルを、アプリの中で見る許可をしたアカウント。
+    @Published var driveAccounts = Set(UserDefaults.standard.stringArray(forKey: "driveAccounts") ?? []) {
+        didSet { UserDefaults.standard.set(driveAccounts.sorted(), forKey: "driveAccounts") }
+    }
+    /// 予定のファイルの中身。ドライブの番号ごと。
+    var driveFiles: [String: URL] = [:]
     /// 振り分けと自動返信を変える許可のあるアカウント。
     @Published var settingsAccounts = Set(UserDefaults.standard.stringArray(forKey: "settingsAccounts") ?? []) {
         didSet { UserDefaults.standard.set(settingsAccounts.sorted(), forKey: "settingsAccounts") }
@@ -121,7 +127,7 @@ final class AppModel: ObservableObject {
     // アカウント
     @Published private(set) var vault = Vault()
     @Published private(set) var signingIn = false
-    private var sessions: [String: GoogleSession] = [:]
+    private(set) var sessions: [String: GoogleSession] = [:]
     private var store: VaultStore = KeychainStore()
     private var endpoints = GoogleEndpoints()
     private var openLogin: (URL) -> Void = { NSWorkspace.shared.open($0) }
@@ -261,9 +267,10 @@ final class AppModel: ObservableObject {
         } catch { fail("ファイルを読み込めませんでした", error) }
     }
 
-    /// `hint` は、ログインし直すアカウント。`settings` は、振り分けと自動返信を変える許可も求めるとき。
-    func addAccount(hint: String? = nil, settings: Bool = false) {
+    /// `hint` は、ログインし直すアカウント。`settings` は、振り分けと自動返信を変える許可、`drive` は予定のファイルを見る許可も求めるとき。
+    func addAccount(hint: String? = nil, settings: Bool = false, drive: Bool = false) {
         let settings = settings || hint.map(settingsAccounts.contains) == true
+        let drive = drive || hint.map(driveAccounts.contains) == true
         guard let client = vault.client, !signingIn else { return }
         signingIn = true
         Task {
@@ -271,7 +278,7 @@ final class AppModel: ObservableObject {
             do {
                 let listener = try LoopbackListener()
                 self.listener = listener
-                let flow = OAuthSignIn(client: client, endpoints: endpoints, port: listener.port, settings: settings, hint: hint)
+                let flow = OAuthSignIn(client: client, endpoints: endpoints, port: listener.port, settings: settings, drive: drive, hint: hint)
                 openLogin(flow.url)
                 let tokens = try await flow.finish(callback: try await listener.wait())
                 let session = GoogleSession(client: client, refreshToken: tokens.refresh ?? "", tokens: tokens, endpoints: endpoints)
@@ -287,6 +294,7 @@ final class AppModel: ObservableObject {
                 sessions[email] = session
                 errors[email] = nil
                 if settings { settingsAccounts.insert(email) } else { settingsAccounts.remove(email) }
+                if drive { driveAccounts.insert(email) } else { driveAccounts.remove(email) }
                 NSApp.activate(ignoringOtherApps: true)
                 accountsChanged()
             } catch { fail("ログインできませんでした", error) }

@@ -17,6 +17,7 @@ enum Keys {
     ⌘P　印刷
     Shift や ⌘ を押しながらクリック　まとめて選ぶ
     ダブルクリック　新しいウインドウで開く
+    カレンダー　D・W・M　日・週・月　　T　今日　　J K　次・前　　C　予定を追加
     ⌘⇧2　カレンダーを新しいウインドウで開く
     """)
 
@@ -27,6 +28,10 @@ enum Keys {
     }
 
     private static func handle(_ event: NSEvent, _ model: AppModel) -> Bool {
+        if let window = event.window, window.isKeyWindow, window.attachedSheet == nil, !(window.firstResponder is NSText),
+           window === model.calendarWindow || (window.identifier?.rawValue.contains("main") == true && model.screen == .calendar && !model.accounts.isEmpty) {
+            return calendar(event, model.calendar)
+        }
         let alone = model.frontMail
         guard let window = event.window, window.isKeyWindow, window.attachedSheet == nil,
               alone != nil || window.identifier?.rawValue.contains("main") == true && model.screen == .mail, !(window.firstResponder is NSText) else { return false }
@@ -46,6 +51,21 @@ enum Keys {
         case (_, "f"): model.startReply(.forward)
         case (_, "c"): model.composeNew()
         case (_, "/"): model.focusSearch()
+        default: return false
+        }
+        return true
+    }
+
+    private static func calendar(_ event: NSEvent, _ calendar: CalendarModel) -> Bool {
+        guard event.modifierFlags.intersection([.command, .option, .control]).isEmpty else { return false }
+        switch event.charactersIgnoringModifiers?.lowercased() {
+        case "d": calendar.mode = .day
+        case "w": calendar.mode = .week
+        case "m": calendar.mode = .month
+        case "t": calendar.day = Date()
+        case "j", "n": calendar.move(1)
+        case "k", "p": calendar.move(-1)
+        case "c": calendar.new()
         default: return false
         }
         return true

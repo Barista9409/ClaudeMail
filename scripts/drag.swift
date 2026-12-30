@@ -1,4 +1,4 @@
-// 自動テスト用。本物のマウスと同じように、ある点から別の点へドラッグする。引数は x1 y1 x2 y2（画面の左上が原点）。同じ点ならダブルクリックする。
+// 自動テスト用。本物のマウスと同じように、ある点から別の点へドラッグする。引数は x1 y1 x2 y2（画面の左上が原点）。同じ点ならダブルクリックする。最後に scroll を付けると、その場でホイールを 3 目盛り下へ回す。
 import CoreGraphics
 import Foundation
 
@@ -12,6 +12,13 @@ func post(_ type: CGEventType, _ at: CGPoint, _ clicks: Int64 = 1) {
 }
 post(.mouseMoved, from)
 usleep(300_000)
+if CommandLine.arguments.last == "scroll" {
+    for _ in 1...3 {
+        CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: -1, wheel2: 0, wheel3: 0)?.post(tap: .cghidEventTap)
+        usleep(200_000)
+    }
+    exit(0)
+}
 if from == to {
     for clicks in 1...2 {
         post(.leftMouseDown, from, Int64(clicks))

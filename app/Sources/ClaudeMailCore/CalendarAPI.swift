@@ -29,9 +29,15 @@ public struct CalendarEvent: Identifiable, Equatable {
     public var guests: [String] = []
     /// 繰り返しの予定なら、その元の番号。
     public var seriesID: String?
+    public var files: [EventFile] = []
+    /// この予定だけに付けた色。
+    public var color: String?
+    /// ビデオ会議のリンク。
+    public var meeting: String?
 
     public init(calendar: String, eventID: String, title: String, start: Date, end: Date, allDay: Bool,
-                place: String = "", note: String = "", guests: [String] = [], seriesID: String? = nil) {
+                place: String = "", note: String = "", guests: [String] = [], seriesID: String? = nil,
+                files: [EventFile] = [], color: String? = nil, meeting: String? = nil) {
         self.calendar = calendar
         self.eventID = eventID
         self.title = title
@@ -42,22 +48,29 @@ public struct CalendarEvent: Identifiable, Equatable {
         self.note = note
         self.guests = guests
         self.seriesID = seriesID
+        self.files = files
+        self.color = color
+        self.meeting = meeting
+    }
+
+    /// 書式を外したメモ。
+    public var plainNote: String { HTMLText.plain(note.replacingOccurrences(of: "\n", with: "<br>")) }
+    /// 添付として見せるドライブのリンクの行を除いたメモ。
+    public var shortNote: String {
+        plainNote.components(separatedBy: "\n").filter {
+            EventFile.inNote($0).isEmpty && $0.range(of: #"^[―—ー\-\s]*添付ファイル[―—ー\-\s]*$"#, options: .regularExpression) == nil
+        }.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    /// 添付と、メモに書かれたドライブのファイル。
+    public var allFiles: [EventFile] {
+        var seen = Set<String>()
+        return (files + EventFile.inNote(plainNote)).filter { seen.insert($0.driveID ?? $0.url).inserted }
     }
 }
 
-public enum Repeat: String, CaseIterable, Identifiable {
-    case none = "しない", daily = "毎日", weekly = "毎週", monthly = "毎月", yearly = "毎年"
-    public var id: String { rawValue }
-    var rule: String? {
-        switch self {
-        case .none: nil
-        case .daily: "RRULE:FREQ=DAILY"
-        case .weekly: "RRULE:FREQ=WEEKLY"
-        case .monthly: "RRULE:FREQ=MONTHLY"
-        case .yearly: "RRULE:FREQ=YEARLY"
-        }
-    }
-}
+/// 繰り返しの予定を、どこまで変えるか。
+public enum SeriesScope: Equatable { case one, following, all }
+public enum RuleEdit: Equatable { case keep, set(Recurrence?) }
 
 public struct CalendarAPI: Sendable {
     public let session: GoogleSession
@@ -93,7 +106,9 @@ public struct CalendarAPI: Sendable {
     struct EventDTO: Decodable {
         struct Guest: Decodable { var email: String?; var displayName: String?; var `self`: Bool?; var resource: Bool? }
         var id: String; var status: String?; var summary: String?; var location: String?; var description: String?
+        struct File: Decodable { var title: String?; var fileUrl: String?; var fileId: String? }
         var start: When?; var end: When?; var attendees: [Guest]?; var recurringEventId: String?
+        var originalStartTime: When?; var attachments: [File]?; var colorId: String?; var hangoutLink: String?
     }
 
     public func list(_ calendar: CalendarInfo, from: Date, to: Date) async throws -> [CalendarEvent] {
@@ -114,49 +129,166 @@ public struct CalendarAPI: Sendable {
         return CalendarEvent(calendar: calendar.id, eventID: e.id, title: e.summary ?? "（タイトルなし）", start: start, end: end,
                              allDay: e.start?.date != nil, place: e.location ?? "", note: e.description ?? "",
                              guests: (e.attendees ?? []).filter { $0.`self` != true && $0.resource != true }.compactMap { $0.displayName ?? $0.email },
-                             seriesID: e.recurringEventId)
+                             seriesID: e.recurringEventId,
+                             files: (e.attachments ?? []).compactMap { f in f.fileUrl.map { EventFile(title: f.title ?? "添付ファイル", url: $0, driveID: f.fileId) } },
+                             color: e.colorId.flatMap { Self.eventColors[$0] }, meeting: e.hangoutLink)
     }
 
-    public func create(_ event: CalendarEvent, repeats: Repeat, in calendar: CalendarInfo) async throws {
-        var body = fields(event)
-        if let rule = repeats.rule { body["recurrence"] = [rule] }
+    /// Google カレンダーの画面で、予定ごとに選べる 11 色。
+    private static let eventColors = ["1": "#7986CB", "2": "#33B679", "3": "#8E24AA", "4": "#E67C73", "5": "#F6BF26", "6": "#F4511E",
+                                      "7": "#039BE5", "8": "#616161", "9": "#3F51B5", "10": "#0B8043", "11": "#D50000"]
+
+    var math: Calendar {
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = zone
+        return c
+    }
+    private func one(_ calendar: CalendarInfo, _ id: String, _ query: [(String, String)] = []) -> URL { url(events(calendar) + "/" + Form.escape(id), query) }
+    private func options(_ notify: Bool) -> [(String, String)] { [("sendUpdates", notify ? "all" : "none"), ("supportsAttachments", "true")] }
+    private func raw(_ id: String, _ calendar: CalendarInfo) async throws -> (dto: EventDTO, json: [String: Any]) {
+        let data = try await session.request("GET", one(calendar, id))
+        guard let dto = try? JSONDecoder().decode(EventDTO.self, from: data), let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw GoogleError("Google の応答を読めませんでした。")
+        }
+        return (dto, json)
+    }
+    /// 1 回目が決まりに合うよう、必要なら初日を後ろへずらす。
+    private func aligned(_ e: CalendarEvent, _ rule: Recurrence?) -> CalendarEvent {
+        guard let start = rule?.aligned(e.start, calendar: math) else { return e }
+        var e = e
+        let days = math.dateComponents([.day], from: e.start, to: start).day ?? 0
+        (e.start, e.end) = (start, math.date(byAdding: .day, value: days, to: e.end)!)
+        return e
+    }
+
+    public func create(_ event: CalendarEvent, rule: Recurrence?, in calendar: CalendarInfo) async throws {
+        var body = fields(aligned(event, rule))
+        if let rule { body["recurrence"] = [rule.line(allDay: event.allDay, calendar: math)] }
         _ = try await session.json(EventDTO.self, "POST", url(events(calendar)), body: body, retry: false)
     }
 
-    /// 変えた項目だけを送る。`series` なら、繰り返しの予定をすべて変える。
-    public func update(_ old: CalendarEvent, to new: CalendarEvent, series: Bool, notify: Bool, in calendar: CalendarInfo) async throws {
+    /// 繰り返しの決まり。画面で扱えない細かいものは nil。
+    public func rule(of event: CalendarEvent, in calendar: CalendarInfo) async throws -> Recurrence? {
+        guard let id = event.seriesID else { return nil }
+        let (dto, json) = try await raw(id, calendar)
+        return date(dto.start).flatMap { Recurrence(lines: json["recurrence"] as? [String] ?? [], start: $0, calendar: math) }
+    }
+
+    /// 変えた項目だけを送る。
+    public func update(_ old: CalendarEvent, to new: CalendarEvent, scope: SeriesScope, rule: RuleEdit = .keep, notify: Bool, in calendar: CalendarInfo) async throws {
         var body: [String: Any] = [:]
         if new.title != old.title { body["summary"] = new.title }
         if new.place != old.place { body["location"] = new.place }
         if new.note != old.note { body["description"] = new.note }
-        var id = old.eventID
         let moved = new.start != old.start || new.end != old.end || new.allDay != old.allDay
-        if series, let seriesID = old.seriesID {
+        var id = old.eventID
+        if let seriesID = old.seriesID, scope != .one {
             id = seriesID
-            if moved {
-                let first = try await session.json(EventDTO.self, url(events(calendar) + "/" + Form.escape(seriesID)))
-                guard let start = date(first.start), first.start?.dateTime != nil, !new.allDay else {
-                    throw GoogleError("この繰り返しの予定の時刻は、Google カレンダーで変えてください。")
-                }
-                // 日付は元のまま、時刻と長さだけを変える。
-                var c = Calendar(identifier: .gregorian)
-                c.timeZone = zone
-                let time = c.dateComponents([.hour, .minute], from: new.start)
-                var shifted = new
-                shifted.start = c.date(bySettingHour: time.hour!, minute: time.minute!, second: 0, of: start)!
-                shifted.end = shifted.start.addingTimeInterval(new.end.timeIntervalSince(new.start))
-                body.merge(when(shifted)) { $1 }
+            let (dto, json) = try await raw(seriesID, calendar)
+            guard let first = date(dto.start) else { throw GoogleError("Google の応答を読めませんでした。") }
+            let lines = json["recurrence"] as? [String] ?? []
+            let wasAllDay = dto.start?.date != nil
+            let known = Recurrence(lines: lines, start: first, calendar: math)
+            let days = math.dateComponents([.day], from: math.startOfDay(for: old.start), to: math.startOfDay(for: new.start)).day ?? 0
+            var next = known?.moved(from: old.start, to: new.start, calendar: math)
+            if case .set(let r) = rule { next = r } else if known == nil, days != 0 || new.allDay != wasAllDay {
+                throw GoogleError("この繰り返しは決まりが細かいので、日付は Google カレンダーで変えてください。")
             }
-        } else if moved {
-            body.merge(when(new)) { $1 }
+            if scope == .following {
+                let cut = try await cut(old, calendar)
+                if cut > first {
+                    return try await split(old, new, json, lines, cut, wasAllDay, known == nil && rule == .keep ? nil : .some(next), rule == .keep, notify, calendar)
+                }
+            }
+            // すべての回：1 回目の日付に、動かした日数と、新しい時刻・長さを当てはめる。
+            if moved || rule != .keep {
+                var head = new
+                let day = math.date(byAdding: .day, value: days, to: math.startOfDay(for: first))!
+                let time = math.dateComponents([.hour, .minute], from: new.start)
+                head.start = new.allDay ? day : math.date(bySettingHour: time.hour!, minute: time.minute!, second: 0, of: day)!
+                head.end = new.allDay ? math.date(byAdding: .day, value: math.dateComponents([.day], from: new.start, to: new.end).day!, to: day)!
+                    : head.start.addingTimeInterval(new.end.timeIntervalSince(new.start))
+                if rule != .keep { head = aligned(head, next) }
+                body.merge(when(head)) { $1 }
+                if rule != .keep || (known != nil && (days != 0 || new.allDay != wasAllDay)) {
+                    // 決まりを読めたときだけ作り直す。取り消した回の控えは、時刻が変わると効かないので残さない。
+                    body["recurrence"] = next.map { [$0.line(allDay: new.allDay, calendar: math)] } ?? []
+                }
+            }
+        } else {
+            if case .set(let r) = rule {
+                let head = aligned(new, r)
+                body.merge(when(head)) { $1 }
+                body["recurrence"] = r.map { [$0.line(allDay: new.allDay, calendar: math)] } ?? []
+            } else if moved { body.merge(when(new)) { $1 } }
         }
         guard !body.isEmpty else { return }
-        _ = try await session.json(EventDTO.self, "PATCH", url(events(calendar) + "/" + Form.escape(id), [("sendUpdates", notify ? "all" : "none")]), body: body)
+        _ = try await session.json(EventDTO.self, "PATCH", one(calendar, id, options(notify)), body: body)
     }
 
-    public func delete(_ event: CalendarEvent, series: Bool, notify: Bool, in calendar: CalendarInfo) async throws {
-        let id = series ? event.seriesID ?? event.eventID : event.eventID
-        try await session.request("DELETE", url(events(calendar) + "/" + Form.escape(id), [("sendUpdates", notify ? "all" : "none")]))
+    /// この回の、もともとの日時。前に動かしていても、決まりの上の位置で切る。
+    private func cut(_ event: CalendarEvent, _ calendar: CalendarInfo) async throws -> Date {
+        try await date(raw(event.eventID, calendar).dto.originalStartTime) ?? event.start
+    }
+
+    /// 元の繰り返しをこの回の前で終わらせ、この回から新しい繰り返しを始める。
+    /// `rule` が nil なら、元の細かい決まりをそのまま引き継ぐ。
+    private func split(_ old: CalendarEvent, _ new: CalendarEvent, _ json: [String: Any], _ lines: [String], _ cut: Date, _ wasAllDay: Bool,
+                       _ rule: Recurrence??, _ keep: Bool, _ notify: Bool, _ calendar: CalendarInfo) async throws {
+        // 回数で終わる繰り返しは、残りの回数にする。
+        var left: Int?
+        if let count = Recurrence.count(lines) {
+            struct Reply: Decodable { var items: [EventDTO]? }
+            let all = try await session.json(Reply.self, one(calendar, old.seriesID!, []).appendingPathComponent("instances").adding([("showDeleted", "true"), ("maxResults", "2500")])).items ?? []
+            left = max(1, count - all.filter { (date($0.originalStartTime) ?? date($0.start) ?? cut) < cut }.count)
+        }
+        var body: [String: Any] = [:]
+        for key in ["attendees", "reminders", "colorId", "attachments", "visibility", "transparency", "guestsCanModify", "guestsCanInviteOthers", "guestsCanSeeOtherGuests"] {
+            if let value = json[key] { body[key] = value }
+        }
+        var head = new
+        if let rule {
+            var r = rule
+            if keep, let left { r?.end = .count(left) }
+            head = aligned(new, r)
+            if let r { body["recurrence"] = [r.line(allDay: new.allDay, calendar: math)] }
+        } else {
+            body["recurrence"] = left.map { Recurrence.replacingEnd(lines, "COUNT=\($0)") } ?? lines
+        }
+        body.merge(fields(head)) { $1 }
+        let made = try await session.json(EventDTO.self, "POST", url(events(calendar), options(notify)), body: body, retry: false)
+        do {
+            try await end(old.seriesID!, lines, cut, wasAllDay, notify, calendar)
+        } catch {
+            // 元を終わらせられなかったら、二重にならないよう、作った分を消す。
+            _ = try? await session.request("DELETE", one(calendar, made.id, [("sendUpdates", "none")]))
+            throw error
+        }
+    }
+    private func end(_ id: String, _ lines: [String], _ cut: Date, _ allDay: Bool, _ notify: Bool, _ calendar: CalendarInfo) async throws {
+        let body = ["recurrence": Recurrence.ending(lines, before: cut, allDay: allDay, math)]
+        _ = try await session.json(EventDTO.self, "PATCH", one(calendar, id, options(notify)), body: body)
+    }
+
+    public func delete(_ event: CalendarEvent, scope: SeriesScope, notify: Bool, in calendar: CalendarInfo) async throws {
+        var id = event.eventID
+        if let seriesID = event.seriesID, scope != .one {
+            id = seriesID
+            if scope == .following {
+                let (dto, json) = try await raw(seriesID, calendar)
+                let cut = try await cut(event, calendar)
+                if let first = date(dto.start), cut > first {
+                    return try await end(seriesID, json["recurrence"] as? [String] ?? [], cut, dto.start?.date != nil, notify, calendar)
+                }
+            }
+        }
+        try await session.request("DELETE", one(calendar, id, [("sendUpdates", notify ? "all" : "none")]))
+    }
+
+    /// 同じアカウントの、別のカレンダーへ移す。繰り返しは、すべての回が移る。
+    public func move(_ event: CalendarEvent, from: CalendarInfo, to: CalendarInfo, notify: Bool) async throws {
+        try await session.request("POST", url(events(from) + "/" + Form.escape(event.seriesID ?? event.eventID) + "/move",
+                                              [("destination", to.calendarID), ("sendUpdates", notify ? "all" : "none")]), retry: false)
     }
 
     // MARK: 招待への返事
@@ -220,6 +352,10 @@ public struct CalendarAPI: Sendable {
         return f.date(from: text)
     }
     private static func stamp(_ d: Date) -> String { ISO8601DateFormatter().string(from: d) }
+}
+
+private extension URL {
+    func adding(_ query: [(String, String)]) -> URL { Form.url(self, query) }
 }
 
 /// 時間が重なる予定を、横に並べるための列を決める。

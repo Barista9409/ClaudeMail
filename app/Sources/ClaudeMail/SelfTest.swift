@@ -96,6 +96,44 @@ enum SelfTest {
                 await drag("event", from: "event:定例会議", to: "event:定例会議", down: 1)
                 await until { model.calendar.events.first { $0.title == "定例会議" }?.start == old.start.addingTimeInterval(3600) }
             }
+            model.calendar.mode = .day
+            await pause(1)
+            shoot("day")
+            model.calendar.mode = .week
+            // 予定を押すと吹き出し。添付の写真もその場に出る。
+            let meeting = model.calendar.events.first { $0.title == "面談" }!
+            model.calendar.day = meeting.start
+            await pause(1)
+            let spot = "\(meeting.id)|\(model.calendar.math.startOfDay(for: meeting.start).timeIntervalSince1970)"
+            model.calendar.opened = spot
+            await until { popover != nil }
+            await pause(1)
+            shoot("card", window: popover)
+            model.addAccount(hint: "hana@example.com", drive: true)
+            await until { model.driveAccounts.contains("hana@example.com") && !model.signingIn && !model.calendar.loading }
+            model.calendar.opened = spot
+            await until { model.driveFiles.count == 3 }
+            await pause(1)
+            shoot("card-files", window: popover)
+            PreviewWindow.show(model.driveFiles["drive-map-1"]!, title: "地図.png")
+            await pause(2)
+            shoot("file", window: PreviewWindow.window)
+            PreviewWindow.window?.close()
+            // 長いメモと添付のある予定を、編集の画面で開く。
+            model.calendar.edit(meeting)
+            await until { main?.attachedSheet != nil }
+            await pause(2)
+            shoot("editor", window: main?.attachedSheet)
+            model.calendar.form = nil
+            await until { main?.attachedSheet == nil }
+            // 空いた所を押すと、小さな入力欄。
+            await drag("slot", from: "event:面談", to: "event:面談", down: 5, start: 4)
+            await until { model.calendar.quick != nil && popover != nil }
+            await pause(1)
+            shoot("quick", window: popover)
+            shoot("quick-week")
+            model.calendar.quick = nil
+            model.calendar.day = Date()
             // カレンダーだけの窓を開き、元の窓はメールに戻る。
             model.openCalendarWindow()
             await until { model.calendarWindow != nil && model.screen == .mail && !model.calendar.loading }
@@ -110,14 +148,24 @@ enum SelfTest {
             model.calendar.mode = .month
             await pause(2)
             shoot("month")
-            if let e = model.calendar.events.first(where: { $0.title == "ピアノ" }) { model.calendar.edit(e) }
+            // ホイールで 1 週ずつ送る。
+            let top = model.calendar.days[0]
+            await drag("wheel", from: "month:ピアノ", to: "month:ピアノ", scroll: true)
+            await until { model.calendar.days[0] > top }
             await pause(1)
+            shoot("month-rolled")
+            model.calendar.day = Date()
+            await pause(1)
+            if let e = model.calendar.events.first(where: { $0.title == "ピアノ" }) { model.calendar.edit(e) }
+            await until { main?.attachedSheet != nil }
+            await pause(2)
             shoot("event", window: main?.attachedSheet)
             // 予定を作って保存する。
             var form = CalendarModel.Form(start: Date(), end: Date().addingTimeInterval(3600), calendar: "hana@example.com/hana@example.com")
             form.title = "試験の予定"
-            model.calendar.save(form)
-            await until { model.calendar.events.contains { $0.title == "試験の予定" } }
+            form.rule = Recurrence(.weekly([Calendar.current.component(.weekday, from: Date())]), end: .count(4))
+            model.calendar.save(form, scope: .one)
+            await until { model.calendar.events.contains { $0.title == "試験の予定" } && main?.attachedSheet == nil }
             model.screen = .mail
 
             // 招待に返事をする。
@@ -251,14 +299,14 @@ enum SelfTest {
         }
     }
 
-    private static func drag(_ name: String, from: String, to: String, down hours: CGFloat = 0) async {
+    private static func drag(_ name: String, from: String, to: String, down hours: CGFloat = 0, start: CGFloat = 0, scroll: Bool = false) async {
         NSApp.activate(ignoringOtherApps: true)
         await until { spots[from] != nil && spots[to] != nil }
         await pause(0.5)
         guard let window = main, let screen = NSScreen.screens.first, let a = spots[from], let b = spots[to], let folder else { return }
         let content = window.contentRect(forFrameRect: window.frame)
         let (x, y) = (content.minX, screen.frame.height - content.maxY)
-        let line = "\(x + a.midX) \(y + a.midY) \(x + b.midX) \(y + b.midY + hours * a.height)"
+        let line = "\(x + a.midX) \(y + a.midY + start * a.height) \(x + b.midX) \(y + b.midY + hours * a.height)" + (scroll ? " scroll" : "")
         try? Data(line.utf8).write(to: folder.appendingPathComponent("drag-\(name)"), options: .atomic)
     }
 
@@ -272,6 +320,8 @@ enum SelfTest {
     private static func mark(_ name: String) { try? Data().write(to: folder!.appendingPathComponent(name)) }
 
     private static var main: NSWindow? { NSApp.windows.first { $0.identifier?.rawValue.contains("main") == true } }
+
+    private static var popover: NSWindow? { NSApp.windows.first { $0.isVisible && String(describing: type(of: $0)).contains("Popover") } }
 
     private static func addressField(_ label: String, in view: NSView?) -> NSTextField? {
         guard let view else { return nil }

@@ -38,3 +38,10 @@ echo "更新と再起動：OK"
 ( sleep 10; kill $READ 2>/dev/null ) &
 wait $READ
 echo "確認なしの引き継ぎ：OK"
+
+# 更新で終わるときに落ちていないか。
+sleep 3
+if ls "$HOME"/Library/Logs/DiagnosticReports/ClaudeMail*.ips 2>/dev/null; then
+  cp "$HOME"/Library/Logs/DiagnosticReports/ClaudeMail*.ips "$SHOTS/"
+  echo "落ちた記録があります"; exit 1
+fi

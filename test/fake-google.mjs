@@ -1,11 +1,19 @@
 // 自動テスト用の、Google の代わり。必要な所だけを本物の仕様に合わせている。人名や内容はすべて架空。
 import { createServer } from "node:http";
 import { createHash } from "node:crypto";
+import { deflateSync } from "node:zlib";
 
 const b64 = (s) => Buffer.from(s).toString("base64url");
 const at = (d, h = 9, m = 0) => { const t = new Date(); t.setHours(h, m, 0, 0); t.setDate(t.getDate() + d); return t; };
 const day = (t) => `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}`;
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+// 見本の写真：240×160 の緑のグラデーション。
+const crc = (b) => { let c = ~0; for (const x of b) { c ^= x; for (let i = 0; i < 8; i++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1)); } return ~c >>> 0; };
+const chunk = (type, data) => { const head = Buffer.alloc(4), tail = Buffer.alloc(4), body = Buffer.concat([Buffer.from(type), data]); head.writeUInt32BE(data.length); tail.writeUInt32BE(crc(body)); return Buffer.concat([head, body, tail]); };
+const ihdr = Buffer.from([0, 0, 0, 240, 0, 0, 0, 160, 8, 2, 0, 0, 0]);
+const pixels = Buffer.concat([...Array(160).keys()].map((y) => Buffer.from([0, ...[...Array(240).keys()].flatMap((x) => [90 + x / 3, 170 - y / 3, 130])])));
+const picture = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", ihdr), chunk("IDAT", deflateSync(pixels)), chunk("IEND", Buffer.alloc(0))]);
 
 let seq = 100;
 const stamp = (t) => t.toISOString().replace(/[-:]|\.\d+/g, "");
@@ -52,6 +60,8 @@ function personal() {
       "family@group.example": [
         { id: "s1", summary: "ピアノ", recurrence: ["RRULE:FREQ=WEEKLY"], start: { dateTime: at(-6, 17).toISOString() }, end: { dateTime: at(-6, 18).toISOString() } },
         { id: "e3", summary: "帰省", start: { date: day(at(1)) }, end: { date: day(at(4)) } },
+        { id: "e4", summary: "面談", colorId: "11", start: { dateTime: at(1, 15).toISOString() }, end: { dateTime: at(1, 16).toISOString() }, attachments: [{ title: "地図.png", fileUrl: "https://drive.google.com/file/d/drive-map-1/view?usp=drive_web", fileId: "drive-map-1", mimeType: "image/png" }],
+          description: "――― 添付ファイル ―――\n・IMG_20261117_182626213_HDR.jpg：https://drive.google.com/file/d/1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/view\n・2026-12-25_おたよりのとても長い名前の写真_IMG_20261128_101923804_HDR.jpg：https://drive.google.com/file/d/1bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/view\n持ち物：上ばき、筆記用具" },
       ],
       "holiday@example": [{ id: "h1", summary: "元日", start: { date: "2027-01-01" }, end: { date: "2027-01-02" } }],
     },
@@ -121,6 +131,12 @@ export function start(port = 0) {
       const user = users[n];
       const body = raw.length && req.headers["content-type"]?.includes("json") ? JSON.parse(raw) : {};
       if (url.pathname.includes("/calendar/v3/")) return calendar(req.method, url, body, user, send, fail);
+      if (url.pathname.includes("/drive/v3/files/")) {
+        if (!user.scope?.includes("drive.readonly")) return fail(403, "Request had insufficient authentication scopes.", "insufficientPermissions");
+        if (url.searchParams.get("alt") !== "media") return send(200, { name: url.pathname.includes("drive-map") ? "地図.png" : "写真.png", mimeType: "image/png", size: "70" });
+        res.writeHead(200, { "content-type": "image/png" });
+        return res.end(picture);
+      }
       if (url.pathname.includes("/gmail/v1/users/me/")) return gmail(req, url, raw, body, user, send, fail);
       fail(404, "Not Found", "notFound");
     } catch (e) {
@@ -227,26 +243,48 @@ function calendar(m, url, body, user, send, fail) {
   const list = user.events[p[1] === "primary" ? user.email : p[1]];
   if (!list) return fail(404, "Not Found", "notFound");
   if (url.searchParams.get("iCalUID")) return send(200, { items: list.filter((e) => e.iCalUID === url.searchParams.get("iCalUID")) });
-  const clean = (e) => { for (const s of ["start", "end"]) for (const k of Object.keys(e[s] ?? {})) if (e[s][k] === null) delete e[s][k]; return e; };
+  const clean = (e) => { for (const s of ["start", "end"]) for (const k of Object.keys(e[s] ?? {})) if (e[s][k] === null) delete e[s][k]; if (!e.recurrence?.length) delete e.recurrence; return e; };
   const time = (w) => +new Date(w.dateTime ?? `${w.date}T00:00:00`);
+  if (m === "POST" && p[4] === "move") {
+    const i = list.findIndex((x) => x.id === p[3]);
+    const [e] = list.splice(i, 1);
+    user.events[url.searchParams.get("destination")].push(e);
+    return send(200, e);
+  }
   if (m === "POST") { const e = clean({ id: `n${++seq}`, ...body }); list.push(e); return send(200, e); }
+  // 繰り返しを 1 回ずつに開く。UNTIL、COUNT、BYDAY（曜日、第 n）、INTERVAL（毎日・毎週）だけに対応。
+  const expand = (e) => {
+    const rule = Object.fromEntries(e.recurrence[0].slice(6).split(";").map((x) => x.split("=")));
+    const first = new Date(time(e.start)), length = time(e.end) - time(e.start), every = Number(rule.INTERVAL ?? 1);
+    const until = rule.UNTIL ? +(rule.UNTIL.length === 8 ? new Date(`${rule.UNTIL.replace(/(....)(..)(..)/, "$1-$2-$3")}T00:00:00`) : new Date(rule.UNTIL.replace(/(....)(..)(..)T(..)(..)(..)Z/, "$1-$2-$3T$4:$5:$6Z"))) : Infinity;
+    const codes = ["SU", "MO", "TU", "WE", "TH", "FR", "SA"], by = rule.BYDAY?.split(",");
+    const out = [];
+    for (let i = 0; i < 800 && out.length < Number(rule.COUNT ?? Infinity); i++) {
+      const d = new Date(first); d.setDate(d.getDate() + i);
+      if (+d > until) break;
+      const code = codes[d.getDay()], week = Math.floor((i + first.getDay()) / 7);
+      const last = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate() - d.getDate() < 7;
+      const hit = { DAILY: i % every === 0, WEEKLY: week % every === 0 && (by ?? [codes[first.getDay()]]).includes(code),
+        MONTHLY: by ? by[0] === `${Math.ceil(d.getDate() / 7)}${code}` || (last && by[0] === `-1${code}`) : d.getDate() === first.getDate(),
+        YEARLY: d.getDate() === first.getDate() && d.getMonth() === first.getMonth() }[rule.FREQ];
+      if (!hit) continue;
+      const w = (t) => (e.start.date ? { date: day(t) } : { dateTime: t.toISOString() });
+      const end = new Date(+d + length + (e.start.date ? 36e5 : 0));
+      out.push({ ...e, id: `${e.id}_${out.length}`, instanceOf: e.id, recurrence: undefined, recurringEventId: e.id, start: w(d), end: w(end), originalStartTime: w(d) });
+    }
+    return out.map((x) => list.find((y) => y.id === x.id) ?? x);
+  };
+  if (p[4] === "instances") return send(200, { items: expand(list.find((x) => x.id === p[3])) });
   if (!p[3]) {
     const from = +new Date(url.searchParams.get("timeMin")), to = +new Date(url.searchParams.get("timeMax"));
-    const items = list.filter((e) => !e.instanceOf).flatMap((e) => {
-      if (!e.recurrence) return [e];
-      return [...Array(60).keys()].map((i) => {
-        const id = `${e.id}_${i}`, move = (w) => ({ dateTime: new Date(time(w) + i * 7 * 864e5).toISOString() });
-        return list.find((x) => x.id === id) ?? { ...e, id, recurrence: undefined, recurringEventId: e.id, start: move(e.start), end: move(e.end) };
-      });
-    });
+    const items = list.filter((e) => !e.instanceOf).flatMap((e) => (e.recurrence ? expand(e) : [e]));
     return send(200, { items: items.filter((e) => e.status !== "cancelled" && time(e.end) > from && time(e.start) < to) });
   }
   let e = list.find((x) => x.id === p[3]);
-  if (!e && /_\d+$/.test(p[3])) {
-    const s = list.find((x) => x.id === p[3].split("_")[0]), i = Number(p[3].split("_")[1]);
-    const move = (w) => ({ dateTime: new Date(time(w) + i * 7 * 864e5).toISOString() });
-    e = { ...s, id: p[3], instanceOf: s.id, recurrence: undefined, recurringEventId: s.id, start: move(s.start), end: move(s.end) };
-    list.push(e);
+  if (!e && p[3].includes("_")) {
+    const s = list.find((x) => x.id === p[3].split("_")[0]);
+    e = s?.recurrence && expand(s).find((x) => x.id === p[3]);
+    if (e) list.push(e);
   }
   if (!e) return fail(404, "Not Found", "notFound");
   if (m === "GET") return send(200, e);

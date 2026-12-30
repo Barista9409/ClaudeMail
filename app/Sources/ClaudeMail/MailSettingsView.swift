@@ -171,7 +171,7 @@ struct AutomaticSettings: View {
             }
             HStack {
                 Button("足す", action: add).buttonStyle(ActionStyle(primary: true)).disabled(!ready || !allowed || working)
-                Button("やめる") { adding = false; form = Form() }.buttonStyle(ActionStyle())
+                Button("キャンセル") { adding = false; form = Form() }.buttonStyle(ActionStyle())
                 Text("これから届くメールに効きます。").font(.system(size: 12)).foregroundStyle(Theme.sub)
             }
         }

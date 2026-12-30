@@ -193,7 +193,7 @@ final class GoogleTests: XCTestCase {
         trip.allDay = false
         trip.start = c.date(byAdding: .hour, value: 9, to: old.start)!
         trip.end = trip.start.addingTimeInterval(3600)
-        try await api.update(old, to: trip, series: false, notify: false, in: calendars[1])
+        try await api.update(old, to: trip, scope: .one, notify: false, in: calendars[1])
         let changed = try await api.list(calendars[1], from: from, to: to).first { $0.title == "帰省" }!
         XCTAssertEqual(changed, trip)
 
@@ -202,23 +202,102 @@ final class GoogleTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(lessons.count, 2)
         var one = lessons[0]
         one.title = "ピアノ（振替）"
-        try await api.update(lessons[0], to: one, series: false, notify: false, in: calendars[1])
+        try await api.update(lessons[0], to: one, scope: .one, notify: false, in: calendars[1])
         var all = lessons[1]
         all.start = all.start.addingTimeInterval(3600)
         all.end = all.end.addingTimeInterval(5400)
-        try await api.update(lessons[1], to: all, series: true, notify: false, in: calendars[1])
+        try await api.update(lessons[1], to: all, scope: .all, notify: false, in: calendars[1])
         let result = try await api.list(calendars[1], from: from, to: to)
         XCTAssertEqual(result.filter { $0.title == "ピアノ（振替）" }.count, 1)
         XCTAssertEqual(result.first { $0.eventID == lessons[1].eventID }?.start, all.start)
         XCTAssertEqual(result.first { $0.eventID == lessons[1].eventID }?.end, all.end)
 
         let new = CalendarEvent(calendar: calendars[0].id, eventID: "", title: "散歩", start: today, end: c.date(byAdding: .day, value: 1, to: today)!, allDay: true)
-        try await api.create(new, repeats: .none, in: calendars[0])
+        try await api.create(new, rule: nil, in: calendars[0])
         let made = try await api.list(calendars[0], from: from, to: to).first { $0.title == "散歩" }!
         XCTAssertEqual(made.start, today)
-        try await api.delete(made, series: false, notify: false, in: calendars[0])
+        try await api.delete(made, scope: .one, notify: false, in: calendars[0])
         let gone = try await api.list(calendars[0], from: from, to: to).contains { $0.title == "散歩" }
         XCTAssertFalse(gone)
+    }
+
+    func testRepeatingEvents() async throws {
+        let api = CalendarAPI(session: try await signIn(), account: "hana@example.com")
+        let calendars = try await api.calendars()
+        let (mine, family) = (calendars[0], calendars[1])
+        let c = Calendar.current
+        let today = c.startOfDay(for: Date())
+        let to = c.date(byAdding: .day, value: 70, to: today)!
+        func list(_ title: String, _ calendar: CalendarInfo? = nil) async throws -> [CalendarEvent] {
+            try await api.list(calendar ?? mine, from: today, to: to).filter { $0.title == title }
+        }
+        func days(_ list: [CalendarEvent]) -> [Int] { list.map { c.dateComponents([.day], from: today, to: $0.start).day! } }
+        func shift(_ e: CalendarEvent, _ days: Int) -> CalendarEvent {
+            var e = e
+            e.start = c.date(byAdding: .day, value: days, to: e.start)!
+            e.end = c.date(byAdding: .day, value: days, to: e.end)!
+            return e
+        }
+        let weekday = c.component(.weekday, from: today)
+        let start = c.date(byAdding: .hour, value: 10, to: today)!
+        let base = CalendarEvent(calendar: mine.id, eventID: "", title: "体操", start: start, end: start.addingTimeInterval(3600), allDay: false)
+        try await api.create(base, rule: Recurrence(.weekly([weekday]), end: .count(6)), in: mine)
+        var all = try await list("体操")
+        XCTAssertEqual(days(all), [0, 7, 14, 21, 28, 35])
+        let read = try await api.rule(of: all[2], in: mine)
+        XCTAssertEqual(read, Recurrence(.weekly([weekday]), end: .count(6)))
+
+        // これ以降を 1 日後ろへ。残りの回数と曜日も合わせる。
+        try await api.update(all[2], to: shift(all[2], 1), scope: .following, notify: false, in: mine)
+        all = try await list("体操")
+        XCTAssertEqual(days(all), [0, 7, 15, 22, 29, 36])
+        // すべてを 1 日後ろへ。分かれた後の分だけが動く。
+        try await api.update(all[3], to: shift(all[3], 1), scope: .all, notify: false, in: mine)
+        all = try await list("体操")
+        XCTAssertEqual(days(all), [0, 7, 16, 23, 30, 37])
+        // 決まりを変える。
+        try await api.update(all[2], to: all[2], scope: .all, rule: .set(Recurrence(.daily, end: .count(3))), notify: false, in: mine)
+        all = try await list("体操")
+        XCTAssertEqual(days(all), [0, 7, 16, 17, 18])
+        // これ以降を消す。1 回目から消すと、すべて消える。
+        try await api.delete(all[3], scope: .following, notify: false, in: mine)
+        try await api.delete(all[0], scope: .following, notify: false, in: mine)
+        all = try await list("体操")
+        XCTAssertEqual(days(all), [16])
+
+        // 1 回だけの予定を繰り返しにし、終日にして、別のカレンダーへ移す。
+        try await api.create(base, rule: nil, in: family)
+        let one = try await list("体操", family)[0]
+        try await api.update(one, to: one, scope: .one, rule: .set(Recurrence(.weekly([weekday]))), notify: false, in: family)
+        let many = try await list("体操", family)
+        XCTAssertEqual(days(many).prefix(3), [0, 7, 14])
+        var allDay = many[1]
+        (allDay.allDay, allDay.start) = (true, c.startOfDay(for: many[1].start))
+        allDay.end = c.date(byAdding: .day, value: 1, to: allDay.start)!
+        try await api.update(many[1], to: allDay, scope: .all, notify: false, in: family)
+        let whole = try await list("体操", family)
+        XCTAssertTrue(whole.allSatisfy(\.allDay))
+        XCTAssertEqual(days(whole).prefix(3), [0, 7, 14])
+        try await api.move(whole[0], from: family, to: mine, notify: false)
+        let moved = try await list("体操")
+        XCTAssertGreaterThan(moved.count, 5)
+    }
+
+    func testEventFiles() async throws {
+        let session = try await signIn()
+        let api = CalendarAPI(session: session, account: "hana@example.com")
+        let family = try await api.calendars()[1]
+        let c = Calendar.current
+        let today = c.startOfDay(for: Date())
+        let e = try await api.list(family, from: today, to: c.date(byAdding: .day, value: 7, to: today)!).first { $0.title == "面談" }!
+        XCTAssertEqual(e.color, "#D50000")
+        XCTAssertEqual(e.allFiles.map(\.title), ["地図.png", "IMG_20261117_182626213_HDR.jpg", "2026-12-25_おたよりのとても長い名前の写真_IMG_20261128_101923804_HDR.jpg"])
+        XCTAssertEqual(e.allFiles[1].driveID, "1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        XCTAssertNil(EventFile.driveID(in: "https://drive.google.com/drive/folders/abc"))
+        do {
+            _ = try await DriveAPI(session: session).info("drive-map-1")
+            XCTFail()
+        } catch { XCTAssertEqual((error as? GoogleError)?.kind, .needsPermission) }
     }
 
     func testExpiredSignIn() async throws {

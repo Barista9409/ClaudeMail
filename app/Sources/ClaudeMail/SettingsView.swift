@@ -35,7 +35,7 @@ struct AccountSetup: View {
                     if model.signingIn {
                         ProgressView().controlSize(.small)
                         Text("ブラウザーで許可してください").font(.system(size: 12)).foregroundStyle(Theme.sub)
-                        Button("やめる") { model.cancelSignIn() }.buttonStyle(ActionStyle())
+                        Button("キャンセル") { model.cancelSignIn() }.buttonStyle(ActionStyle())
                     } else {
                         Button("接続のファイルを選び直す") { choose() }.buttonStyle(ActionStyle())
                     }
@@ -77,7 +77,7 @@ private struct AccountSettings: View {
         .padding(28).frame(maxWidth: .infinity, minHeight: 420, alignment: .topLeading)
         .alert("\(removing?.email ?? "") を外しますか？", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { a in
             Button("外す", role: .destructive) { model.removeAccount(a.email) }
-            Button("やめる", role: .cancel) {}
+            Button("キャンセル", role: .cancel) {}
         } message: { _ in Text("この Mac からログイン情報を消します。Gmail のメールや予定は消えません。") }
     }
 }

@@ -6,7 +6,7 @@ on:
 permissions:
   contents: write
 concurrency:
-  group: mac-${{ github.ref }}
+  group: mac-${{ github.sha }}
   cancel-in-progress: true
 jobs:
   build:
