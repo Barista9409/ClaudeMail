@@ -591,8 +591,8 @@ struct ClaudeBar: View {
 
     private var text: String { model.outgoing[key]?.draft.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" }
     private var hint: String {
-        if !writing { return "Claude に頼む（例：22日でお願い。処分費が込みか聞いて）" }
-        return text.isEmpty ? "Claude に書いてもらう（例：お礼と、次回の日程の相談）" : "Claude に直してもらう（例：もっと短く）"
+        if !writing { return "Claude に頼む（例：22日でお願いして）" }
+        return text.isEmpty ? "Claude に書いてもらう（例：お礼を伝えて）" : "Claude に直してもらう（例：短くして）"
     }
 
     var body: some View {
@@ -614,10 +614,8 @@ struct ClaudeBar: View {
                 }
             }
             if !writing {
-                // 入りきらない幅では、2 段に分ける。
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 20) { buttons("返信案", ClaudeRequest.replies); buttons("読む", ClaudeRequest.readings) }
-                    VStack(alignment: .leading, spacing: 8) { buttons("返信案", ClaudeRequest.replies); buttons("読む", ClaudeRequest.readings) }
+                HStack(spacing: 6) {
+                    ForEach(ClaudeRequest.buttons, id: \.self) { r in Button(r.title) { ask(r) }.buttonStyle(ActionStyle(small: true)) }
                 }
             }
             status
@@ -625,20 +623,14 @@ struct ClaudeBar: View {
         .onChange(of: model.claudeFocus) { focused = true }
     }
 
-    private static let fixes = ["もっと短く", "もっと丁寧に", "もっとやわらかく", "誤字と分かりにくい所を直して"]
+    private static let fixes = ["短く", "丁寧に", "やわらかく", "誤字を直す"]
 
-    private func buttons(_ title: String, _ list: [ClaudeRequest]) -> some View {
-        HStack(spacing: 6) {
-            Text(title).font(.system(size: 12)).foregroundStyle(Theme.sub).fixedSize().frame(minWidth: 40, alignment: .leading)
-            ForEach(list, id: \.self) { r in Button(r.title) { ask(r) }.buttonStyle(ActionStyle(small: true)) }
-        }
-    }
     @ViewBuilder private var status: some View {
         HStack(spacing: 8) {
             if let activity = model.activity[key] {
                 Text(activity).foregroundStyle(Theme.ink)
             } else if !writing {
-                Text("Claude Desktop が開きます。そこで Enter を押すまで、内容は渡りません。").foregroundStyle(Theme.sub)
+                Text("Claude で Enter を押すまで、内容は渡りません").foregroundStyle(Theme.sub)
             }
             if model.continuedAsk?.key == key {
                 Button("新しいチャットで頼む") { model.askAnew() }.buttonStyle(.plain).foregroundStyle(Theme.accent)
