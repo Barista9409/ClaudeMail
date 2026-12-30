@@ -371,6 +371,19 @@ enum SelfTest {
             await until { model.visibleThreads.count == 1 }
             model.select(model.visibleThreads[0].id)
             await until { model.newKey == new }
+            // ファイルを引っぱってきて離すと、本文の上でも、宛先のあたりでも添付になる。
+            await until { find(in: main?.contentView) != nil }
+            await pause(1)
+            if let body = find(in: main?.contentView), let to = addressField("宛先", in: main?.contentView), let window = main {
+                let low = window.convertPoint(toScreen: body.convert(NSPoint(x: body.visibleRect.midX, y: body.visibleRect.maxY - 20), to: nil))
+                let row = window.convertPoint(toScreen: to.convert(NSPoint(x: -20, y: to.bounds.midY), to: nil))
+                await dropFile("写真.png", at: low)
+                await until { model.outgoing[new]?.files.map(\.name) == ["写真.png"] }
+                await dropFile("メモ.txt", at: row)
+                await until { model.outgoing[new]?.files.map(\.name) == ["写真.png", "メモ.txt"] }
+                await pause(1)
+                shoot("dropped")
+            }
             model.discard(new)
             await pause(1)
             mark("done")
@@ -406,6 +419,42 @@ enum SelfTest {
         let (x, y) = (content.minX, screen.frame.height - content.maxY)
         let line = "\(x + a.midX) \(y + a.midY + start * a.height) \(x + b.midX) \(y + b.midY + hours * a.height)" + (scroll ? " scroll" : "")
         try? Data(line.utf8).write(to: folder.appendingPathComponent("drag-\(name)"), options: .atomic)
+    }
+
+    /// Finder の代わりの小さな窓から、本物のマウスでファイルを引っぱる。
+    private static func dropFile(_ name: String, at end: NSPoint) async {
+        guard let window = main, let screen = NSScreen.screens.first, let folder else { return }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        try? Data("試験".utf8).write(to: file)
+        let frame = NSRect(x: window.frame.minX + 40, y: window.frame.minY + 120, width: 60, height: 60)
+        let finder = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        finder.isReleasedWhenClosed = false
+        finder.level = .floating
+        finder.backgroundColor = .systemOrange
+        finder.contentView = FileSource(file)
+        finder.orderFrontRegardless()
+        await pause(0.5)
+        let line = "\(frame.midX) \(screen.frame.height - frame.midY) \(end.x) \(screen.frame.height - end.y)"
+        try? Data(line.utf8).write(to: folder.appendingPathComponent(name.hasSuffix("png") ? "drag-file-body" : "drag-file-head"), options: .atomic)
+        await pause(3)
+        finder.close()
+    }
+
+    private final class FileSource: NSView, NSDraggingSource {
+        let file: URL
+        init(_ file: URL) { self.file = file; super.init(frame: .zero) }
+        required init?(coder: NSCoder) { nil }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override func mouseDown(with event: NSEvent) {}
+        private var started = false
+        override func mouseDragged(with event: NSEvent) {
+            guard !started else { return }
+            started = true
+            let item = NSDraggingItem(pasteboardWriter: file as NSURL)
+            item.setDraggingFrame(bounds, contents: NSWorkspace.shared.icon(forFile: file.path))
+            beginDraggingSession(with: [item], event: event, source: self)
+        }
+        func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation { .copy }
     }
 
     private static func pause(_ seconds: Double) async { try? await Task.sleep(for: .seconds(seconds)) }

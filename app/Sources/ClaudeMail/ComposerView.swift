@@ -13,6 +13,8 @@ struct Composer: View {
     @State private var wide = false
     @StateObject private var editor = EditorHandle()
     @State private var addressFocus = 0
+    @State private var overBody = false
+    @State private var overRest = false
 
     private var mail: Outgoing { model.outgoing[key] ?? Outgoing(account: "") }
     private func field(_ path: WritableKeyPath<Outgoing, String>) -> Binding<String> {
@@ -35,7 +37,7 @@ struct Composer: View {
                 }
                 .padding(10).background(Theme.marker.opacity(0.5))
             }
-            DraftEditor(draft: Binding(get: { mail.draft }, set: { value in model.edit(key) { $0.draft = value } }), handle: editor, attach: attach)
+            DraftEditor(draft: Binding(get: { mail.draft }, set: { value in model.edit(key) { $0.draft = value } }), handle: editor, attach: attach, hover: { overBody = $0 })
                 .frame(minHeight: editorHeight ?? 100, maxHeight: editorHeight ?? .infinity)
             extras
             ClaudeBar(key: key, writing: true).padding(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12)).background(Theme.ground)
@@ -52,6 +54,25 @@ struct Composer: View {
         .background(Color.white)
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(hex: 0xAEBBC5)))
+        .overlay {
+            if overBody || overRest {
+                Label("ここに離すと添付します", systemImage: "paperclip").font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.accent)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color.white.opacity(0.85), in: RoundedRectangle(cornerRadius: 12))
+                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.accent, style: StrokeStyle(lineWidth: 2, dash: [6, 4])))
+                    .allowsHitTesting(false)
+            }
+        }
+        .onDrop(of: [.fileURL], isTargeted: $overRest) { items in
+            Task {
+                var urls: [URL] = []
+                for item in items {
+                    if let url = await withCheckedContinuation({ done in _ = item.loadObject(ofClass: URL.self) { url, _ in done.resume(returning: url) } }) { urls.append(url) }
+                }
+                if !urls.isEmpty { attach(urls) }
+            }
+            return true
+        }
         .padding(EdgeInsets(top: 4, leading: 20, bottom: 20, trailing: 20))
     }
 
@@ -187,7 +208,7 @@ struct Composer: View {
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("書式").accessibilityLabel("書式")
             }
             IconButton(title: "破棄する", icon: "trash") { model.discard(key) }
-            IconButton(title: "ファイルを添付", icon: "paperclip", action: chooseFiles)
+            IconButton(title: "ファイルを添付（ここへ引っぱってきても付きます）", icon: "paperclip", action: chooseFiles)
             if mail.draft.canRestore {
                 IconButton(title: "Claude の下書きが入る前に戻す", icon: "arrow.uturn.backward") { model.edit(key) { $0.draft.restore() } }
             }
@@ -211,6 +232,9 @@ struct Composer: View {
     }
     private func attach(_ urls: [URL]) {
         do {
+            guard !urls.contains(where: { (try? $0.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true }) else {
+                throw GoogleError("フォルダーは、そのままでは付けられません。Finder で右クリックして「圧縮」してから付けてください。")
+            }
             let files = try urls.map { url in
                 OutgoingFile(name: url.lastPathComponent, type: UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream", data: try Data(contentsOf: url))
             }

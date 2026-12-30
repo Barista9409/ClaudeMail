@@ -24,7 +24,7 @@ crashed() {
 node test/fake-google.mjs $PORT & GOOGLE=$!
 APP=
 swiftc -O scripts/drag.swift -o app/dist/drag
-(for name in group open mail event slot wheel; do
+(for name in group open mail event slot wheel file-body file-head; do
   while [ ! -s "$SHOTS/drag-$name" ]; do sleep 0.2; done
   app/dist/drag $(cat "$SHOTS/drag-$name")
 done) & MOUSE=$!

@@ -32,6 +32,8 @@ struct DraftEditor: NSViewRepresentable {
     var handle: EditorHandle
     /// 本文に置けないファイルは、添付にする。
     var attach: ([URL]) -> Void
+    /// ファイルを本文の上まで引っぱってきているか。
+    var hover: (Bool) -> Void = { _ in }
 
     func makeCoordinator() -> Coordinator { Coordinator(draft: $draft, handle: handle) }
 
@@ -65,6 +67,7 @@ struct DraftEditor: NSViewRepresentable {
         storage.delegate = context.coordinator
         context.coordinator.view = view
         context.coordinator.attach = attach
+        context.coordinator.hover = hover
         handle.coordinator = context.coordinator
 
         let scroll = EditorScroll()
@@ -81,6 +84,7 @@ struct DraftEditor: NSViewRepresentable {
         let coordinator = context.coordinator
         coordinator.binding = $draft
         coordinator.attach = attach
+        coordinator.hover = hover
         if draft != coordinator.synced { coordinator.load(draft) }
     }
 
@@ -89,6 +93,7 @@ struct DraftEditor: NSViewRepresentable {
         weak var view: NSTextView?
         var binding: Binding<Draft>
         var attach: ([URL]) -> Void = { _ in }
+        var hover: (Bool) -> Void = { _ in }
         private let handle: EditorHandle
         /// 画面の外と最後に合わせた内容。変換中の入力を消さないよう、これと違うときだけ読み込み直す。
         private(set) var synced = Draft()
@@ -352,6 +357,28 @@ private final class EditorView: NSTextView {
             return super.readSelection(from: board, type: type)
         }
     }
+
+    // 引っぱってきたファイルは、写真も含めて添付にする。本文に写真を入れるのは、貼り付けか、写真のボタンで。
+    override var acceptableDragTypes: [NSPasteboard.PasteboardType] { super.acceptableDragTypes + [.fileURL] }
+    private func files(_ info: NSDraggingInfo) -> [URL] {
+        info.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+    }
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard !files(sender).isEmpty else { return super.draggingEntered(sender) }
+        owner?.hover(true)
+        return .copy
+    }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { files(sender).isEmpty ? super.draggingUpdated(sender) : .copy }
+    override func draggingExited(_ sender: NSDraggingInfo?) { owner?.hover(false); super.draggingExited(sender) }
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool { !files(sender).isEmpty || super.prepareForDragOperation(sender) }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let urls = files(sender)
+        guard !urls.isEmpty else { return super.performDragOperation(sender) }
+        owner?.hover(false)
+        owner?.attach(urls)
+        return true
+    }
+    override func concludeDragOperation(_ sender: NSDraggingInfo?) { if sender.map({ files($0).isEmpty }) != false { super.concludeDragOperation(sender) } }
 
     /// Esc で欄を抜け、キー操作に戻る。
     override func cancelOperation(_ sender: Any?) { window?.makeFirstResponder(nil) }
