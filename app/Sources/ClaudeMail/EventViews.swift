@@ -249,9 +249,6 @@ struct EventEditor: View {
                     row("clock") { WhenFields(calendar: calendar, form: $form) }
                     row("calendar") { CalendarPicker(calendar: calendar, form: $form) }
                     row("mappin.and.ellipse") { BoxField(title: "場所を追加", text: $form.place) }
-                    if let old = form.old, !old.allFiles.isEmpty {
-                        row("paperclip") { EventFiles(files: old.allFiles, account: calendar.calendar(old.calendar)?.account ?? "").padding(.top, 6) }
-                    }
                     row("text.alignleft") {
                         TextEditor(text: $form.note).font(.system(size: 13)).scrollContentBackground(.hidden).padding(6).frame(height: 130)
                             .background(Color.white, in: RoundedRectangle(cornerRadius: 8)).overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.border))
@@ -266,6 +263,9 @@ struct EventEditor: View {
                             }
                             .padding(.top, 7)
                         }
+                    }
+                    if let old = form.old, !old.allFiles.isEmpty {
+                        row("paperclip") { EventFiles(files: old.allFiles, account: calendar.calendar(old.calendar)?.account ?? "").padding(.top, 6) }
                     }
                 }
                 .padding(24)

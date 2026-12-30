@@ -213,6 +213,8 @@ enum SelfTest {
                 window.close()
             }
 
+            model.select(wallpaper)
+            await until { model.selected?.id == wallpaper }
             _ = model.handOff(wallpaper, id: "TESTTEST")
             mark("ready")
             await until { model.outgoing[wallpaper] != nil }

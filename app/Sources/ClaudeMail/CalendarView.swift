@@ -173,6 +173,8 @@ private struct TimeGrid: View {
                         ForEach(days, id: \.self) { day in column(day, days).zIndex(drag?.day == day ? 1 : 0) }
                     }
                 }
+                // スクロールバーが場所を取ると、上の日付と列がずれる。
+                .scrollIndicators(.never)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { hour = min(max($0 / 13, 44), 72) }
                 .onAppear { scroll.scrollTo(8, anchor: .top) }
             }
