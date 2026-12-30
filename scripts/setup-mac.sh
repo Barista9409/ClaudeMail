@@ -18,7 +18,7 @@ if ! xcode-select -p >/dev/null 2>&1; then
 fi
 swift --version 2>/dev/null | head -1 || true
 
-echo "2/4 ClaudeMail のソース（$PLACE）"
+echo "2/4 ClaudeMail のソース（${PLACE}）"
 if [ -d "$PLACE/.git" ]; then
   git -C "$PLACE" pull --ff-only || echo "　手元に変更があるので、今のまま使います。"
 else
