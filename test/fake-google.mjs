@@ -210,6 +210,14 @@ function gmail(req, url, raw, body, user, send, fail) {
     const x = all.find((y) => y.id === p[1]);
     return x ? send(200, { ...x, payload: { headers: x.payload.headers } }) : fail(404, "Requested entity was not found.", "notFound");
   }
+  if (p[0] === "messages" && (p[2] === "trash" || p[2] === "untrash")) {
+    const t = user.threads.find((y) => y.messages.some((x) => x.id === p[1])), x = t?.messages.find((y) => y.id === p[1]);
+    if (!x) return fail(404, "Requested entity was not found.", "notFound");
+    x.labelIds = x.labelIds.filter((l) => l !== "TRASH").concat(p[2] === "trash" ? ["TRASH"] : []);
+    user.drafts = user.drafts.filter((d) => d.message.id !== p[1]);
+    log(p[2] === "trash" ? "labelsAdded" : "labelsRemoved", t, x, ["TRASH"]);
+    return send(200, { id: p[1] });
+  }
   if (p[0] === "messages" && p[2] === "attachments") return send(200, { size: 70, data: Buffer.from(PNG, "base64").toString("base64url") });
   // 下書きと送信。大きいものは multipart で届く。
   let message = body.message ?? body;
@@ -241,6 +249,7 @@ function gmail(req, url, raw, body, user, send, fail) {
     if (m === "GET" && !p[1]) return send(200, { drafts: user.drafts.map((x) => ({ id: x.id, message: { id: x.message.id } })) });
     if (m === "POST" && !p[1]) { const x = { id: `d${++seq}`, raw: message, message: { id: store("DRAFT").id } }; user.drafts.push(x); return send(200, x); }
     if (!d) return fail(404, "Requested entity was not found.", "notFound");
+    if (m === "GET") return send(200, { id: d.id, message: { id: d.message.id } });
     drop(d.message.id);
     if (m === "PUT") { d.raw = message; d.message = { id: store("DRAFT").id }; return send(200, d); }
     user.drafts = user.drafts.filter((x) => x !== d);

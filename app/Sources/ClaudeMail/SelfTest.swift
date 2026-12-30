@@ -386,6 +386,34 @@ enum SelfTest {
             }
             model.discard(new)
             await pause(1)
+            // 残った下書きを 3 つに分け、下書きだけを片づける。受け取ったメールは残る。
+            if let api = try? model.gmail("hana@example.com") {
+                func left(_ text: String, thread: String?) async -> String? {
+                    var mail = Outgoing(account: "hana@example.com")
+                    (mail.to, mail.subject, mail.threadID, mail.draft) = ("yado@example.net", "下書きの試験", thread, Draft(text: text))
+                    return try? await api.saveDraft(mail.mime(senderName: "はな", final: false), thread: thread, id: nil)
+                }
+                _ = await left("前に書いた返信", thread: "trip")
+                var sent = Outgoing(account: "hana@example.com")
+                (sent.to, sent.subject, sent.draft) = ("yado@example.net", "下書きの試験", Draft(text: "返信しました"))
+                try? await api.send(sent.mime(senderName: "はな", final: true), thread: "trip")
+                _ = await left("", thread: nil)
+                let writing = await left("まだ途中です", thread: nil)
+                model.open(.system("DRAFT"))
+                model.beginSweep()
+                await until { model.leftDrafts?.count == 3 }
+                precondition(Set(model.leftDrafts!.map(\.kind)) == Set(LeftDraft.Kind.allCases))
+                await pause(1)
+                shoot("sweep", window: main?.attachedSheet)
+                let drop = model.leftDrafts!.filter { $0.kind != .unfinished }.map { (thread: $0.thread, message: $0.message.id) }
+                model.endSweep()
+                model.trashDrafts(drop)
+                await until { !model.loading && model.visibleThreads.count == 1 }
+                await pause(2)
+                precondition(model.visibleThreads.count == 1)
+                if let writing { try? await api.deleteDraft(writing) }
+                await pause(1)
+            }
             mark("done")
         }
     }

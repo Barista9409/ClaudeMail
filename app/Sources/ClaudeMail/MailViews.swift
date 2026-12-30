@@ -46,6 +46,7 @@ struct RootView: View {
         .background(Color.white)
         .ignoresSafeArea()
         .preferredColorScheme(.light)
+        .sheet(isPresented: Binding(get: { model.sweepOpen }, set: { if !$0 { model.endSweep() } })) { DraftSweep() }
         .onAppear { model.opener = openWindow }
     }
 
@@ -284,6 +285,9 @@ private struct ThreadList: View {
                 if model.loading { ProgressView().controlSize(.small) }
                 if model.folder == .system("INBOX"), model.searched.isEmpty {
                     IconButton(title: model.grouped ? "分けずに新しい順で見る" : "要返信・要確認・お知らせ・配信に分ける", icon: model.grouped ? "list.bullet" : "rectangle.grid.1x2") { model.grouped.toggle() }
+                }
+                if model.folder == .system("DRAFT"), model.searched.isEmpty {
+                    Button("片づける…") { model.beginSweep() }.buttonStyle(ActionStyle(small: true)).help("いらない下書きを見分けて、まとめてゴミ箱へ移します")
                 }
                 IconButton(title: "新しいメールを確かめる（⌘R）", icon: "arrow.clockwise") { model.refresh(quiet: false, thorough: true) }
             }

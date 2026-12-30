@@ -136,8 +136,16 @@ public struct GmailAPI: Sendable {
     public func trash(_ thread: String) async throws { try await session.request("POST", url("threads/\(thread)/trash")) }
     public func untrash(_ thread: String) async throws { try await session.request("POST", url("threads/\(thread)/untrash")) }
 
+    public func trash(message: String) async throws { try await session.request("POST", url("messages/\(message)/trash")) }
+    public func untrash(message: String) async throws { try await session.request("POST", url("messages/\(message)/untrash")) }
+
     // MARK: 下書きと送信
 
+    /// 下書きの中のメールの番号。もうなければ nil。
+    public func draftMessage(_ id: String) async throws -> String? {
+        struct Reply: Decodable { struct Message: Decodable { var id: String }; var message: Message }
+        do { return try await session.json(Reply.self, url("drafts/\(id)", [("format", "minimal")])).message.id } catch let e as GoogleError where e.kind == .notFound { return nil }
+    }
     public func draftID(message: String) async throws -> String? {
         struct Reply: Decodable {
             struct Item: Decodable { struct Message: Decodable { var id: String }; var id: String; var message: Message }

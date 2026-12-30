@@ -37,7 +37,9 @@ final class MailFormatTests: XCTestCase {
         var f = Outgoing(.forward, to: t.messages[0], in: t)
         XCTAssertTrue(f.isBlank)
         XCTAssertFalse(f.isEmpty, "本文を書かなくても転送できる")
+        XCTAssertFalse(f.isWorthSaving, "押しただけでは、下書きを残さない")
         f.to = "b@example.com"
+        XCTAssertTrue(f.isWorthSaving)
         f.draft = Draft(text: "ご確認ください。")
         f.quoteImages = ["a@b": DraftImage(type: "image/png", data: Data([1, 2, 3]))]
         let mime = String(decoding: f.mime(senderName: "", final: false), as: UTF8.self)
@@ -62,7 +64,25 @@ final class MailFormatTests: XCTestCase {
         var n = Outgoing(account: "me@example.com")
         XCTAssertTrue(n.isEmpty)
         n.to = "b@example.com"
-        XCTAssertFalse(n.isEmpty, "宛先だけでも残す")
+        XCTAssertFalse(n.isEmpty)
+        XCTAssertFalse(n.isWorthSaving, "本文がなければ、Gmail に残さない")
+    }
+
+    func testLeftDrafts() {
+        var t = sample("元のメール")
+        func add(_ id: String, _ at: Double, _ labels: Set<String>, text: String = "", html: String? = nil) {
+            var m = t.messages[0]
+            (m.id, m.date, m.labels, m.text, m.html) = (id, Date(timeIntervalSince1970: at), labels, text, html)
+            t.messages.append(m)
+        }
+        add("a", 10, ["DRAFT"], text: "書いたが別に返信した")
+        add("s", 20, ["SENT"], text: "返信")
+        add("b", 30, ["DRAFT"], html: "<div dir=\"ltr\"><br clear=\"all\"></div><div class=\"gmail_signature\">はな</div><div class=\"gmail_quote\">元</div>")
+        add("c", 40, ["DRAFT"], html: "<div>追伸です</div><div class=\"gmail_quote\">元</div>")
+        add("d", 50, ["DRAFT", "TRASH"], text: "捨てたもの")
+        add("e", 60, ["DRAFT"], text: "\n2026年12月28日(月) 9:00 A <a@example.com>:\n> 元")
+        XCTAssertEqual(LeftDraft.all(in: t).map(\.kind), [.answered, .blank, .unfinished, .blank])
+        XCTAssertEqual(LeftDraft.all(in: t)[2].snippet, "追伸です")
     }
 
     func testDatesInMail() {

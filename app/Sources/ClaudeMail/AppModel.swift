@@ -94,6 +94,11 @@ final class AppModel: ObservableObject {
     @Published private(set) var sending: [ThreadKey: Outgoing] = [:]
     @Published private(set) var saved: [ThreadKey: String] = [:]
     private var draftIDs: [ThreadKey: String] = [:]
+    /// 片づける候補。確かめている間は nil。
+    @Published var leftDrafts: [LeftDraft]?
+    @Published var sweepOpen = false
+    @Published var sweepNote = ""
+    var sweeping: Task<Void, Never>?
     private var dirty: Set<ThreadKey> = []
     private var saveTimers: [ThreadKey: Task<Void, Never>] = [:]
     private var saveTasks: [ThreadKey: Task<Void, Never>] = [:]
@@ -175,7 +180,7 @@ final class AppModel: ObservableObject {
     private var listener: LoopbackListener?
     private var poll: Timer?
     private var generation = 0
-    private(set) var lastUndo: (() -> Void)?
+    var lastUndo: (() -> Void)?
     let calendar = CalendarModel()
     let updater = Updater()
 
@@ -776,7 +781,39 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// いま書いている下書きの、メールの番号。
+    func writingMessages(_ api: GmailAPI, _ account: String) async throws -> Set<String> {
+        var out: Set<String> = []
+        for (key, id) in draftIDs where outgoing[key]?.account == account { if let m = try await api.draftMessage(id) { out.insert(m) } }
+        return out
+    }
+    func distrust(_ account: String) { stores[account]?.distrust() }
+    /// 下書きだけを、手元でもゴミ箱へ移す・戻す。
+    func mark(_ drafts: [(thread: ThreadKey, message: String)], trashed: Bool) {
+        for d in drafts {
+            func change(_ t: MailThread) -> MailThread {
+                var t = t
+                for i in t.messages.indices where t.messages[i].id == d.message {
+                    if trashed { t.messages[i].labels.insert("TRASH") } else { t.messages[i].labels.remove("TRASH") }
+                }
+                return t
+            }
+            if let old = stores[d.thread.account]?.threads[d.thread.id] { stores[d.thread.account]?.put(change(old)) }
+            if let old = full[d.thread] { full[d.thread] = change(old) }
+        }
+        for a in Set(drafts.map(\.thread.account)) { publish(a); keep(a) }
+    }
+
     func move(_ keys: [ThreadKey], to place: Place) {
+        // 下書きの一覧では、受け取ったメールまで捨てないよう、下書きだけを移す。
+        if place == .trash, scope == .system("DRAFT") {
+            let drafts = keys.flatMap { key in (thread(key)?.messages ?? []).filter(\.isDraft).map { (thread: key, message: $0.id) } }
+            guard !drafts.isEmpty, drafts.count == 1 || Self.sureToTrash(drafts.count) else { return }
+            for key in keys where outgoing[key] != nil { close(key); draftIDs[key] = nil }
+            if let id = selectedID, keys.contains(id) { selectedID = nil }
+            picked = []
+            return trashDrafts(drafts)
+        }
         var keys = keys
         if case .label(let account, _, let name) = place {
             let mine = keys.filter { $0.account == account }
@@ -910,6 +947,14 @@ final class AppModel: ObservableObject {
         if let now = outgoing[key] {
             if kind == .replyAll, now.kind == .reply { turnReply(key, .replyAll) }
             if (kind == .forward) != (now.kind == .forward) { toast = Toast(text: "書きかけがあるので、続きを開きました") }
+        } else if kind != .forward, let draft = thread.messages.last(where: \.isDraft) {
+            // 前に保存した下書きがあれば、もう 1 つ作らずに、その続きを書く。消した後なら、新しく書く。
+            composing.remove(key)
+            resume(draft, in: thread) { [weak self] in
+                self?.full[key]?.messages.removeAll { $0.id == draft.id }
+                self?.startReply(kind, to: key)
+            }
+            return
         } else {
             outgoing[key] = Outgoing(kind, to: message, in: thread)
             sign(key)
@@ -952,10 +997,13 @@ final class AppModel: ObservableObject {
     }
 
     /// Gmail に保存してある下書きの続きを書く。
-    func resume(_ message: MailMessage, in thread: MailThread) {
+    func resume(_ message: MailMessage, in thread: MailThread, ifGone: (() -> Void)? = nil) {
         Task {
             do {
-                guard let id = try await gmail(thread.account).draftID(message: message.id) else { throw GoogleError("下書きが見つかりませんでした。", kind: .notFound) }
+                guard let id = try await gmail(thread.account).draftID(message: message.id) else {
+                    if let ifGone { return ifGone() }
+                    throw GoogleError("下書きが見つかりませんでした。", kind: .notFound)
+                }
                 if let open = draftIDs.first(where: { $0.value == id })?.key {
                     if open.account.isEmpty { newKey = open; selectedID = nil } else { selectedID = open; composing.insert(open) }
                     return
@@ -1031,7 +1079,7 @@ final class AppModel: ObservableObject {
             dirty.remove(key)
             do {
                 let api = try gmail(mail.account)
-                if mail.isEmpty {
+                if !mail.isWorthSaving {
                     if let id = draftIDs.removeValue(forKey: key) { try await api.deleteDraft(id) }
                 } else {
                     let mime = await mail.mime(senderName: sender(mail.account).name, final: false)
@@ -1056,7 +1104,10 @@ final class AppModel: ObservableObject {
         close(key)
         Task {
             await saveTasks[key]?.value
-            if let id = draftIDs.removeValue(forKey: key) { try? await gmail(mail.account).deleteDraft(id) }
+            guard let id = draftIDs.removeValue(forKey: key) else { return }
+            do { try await gmail(mail.account).deleteDraft(id) } catch let e as GoogleError where e.kind == .notFound {} catch {
+                fail("下書きが Gmail に残っています。「下書き」から消してください", error)
+            }
         }
         toast = Toast(text: "下書きを破棄しました", button: "元に戻す") { [weak self] in self?.bringBack(key, mail) }
     }

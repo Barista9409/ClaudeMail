@@ -121,6 +121,11 @@ public struct Outgoing: Equatable {
         case .reply, .replyAll: isBlank
         }
     }
+    /// Gmail の下書きに残す意味がある。本文も添付もないものと、「転送」を押しただけのものは残さない。
+    public var isWorthSaving: Bool {
+        guard kind == .forward else { return !isBlank }
+        return !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !recipients.isEmpty
+    }
     public var recipients: [MailAddress] { [to, cc, bcc].flatMap(MailAddress.parse) }
 
     /// 添付と画像の大きさ。

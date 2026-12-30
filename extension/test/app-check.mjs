@@ -40,7 +40,9 @@ await client.close();
 // アプリが送ったメールと、作った予定を確かめる。
 await until("done");
 const [user] = await (await fetch(`${google}/debug`)).json();
-assert.equal(user.sent.length, 1);
+assert.equal(user.sent.length, 2, "返信と、下書きの試験で送った分");
+const trip = user.threads.find((t) => t.id === "trip");
+assert.deepEqual(trip.messages.map((x) => x.labelIds.includes("TRASH")), [false, true, false], "捨てるのは下書きだけ");
 assert.equal(user.drafts.length, 0);
 const sent = user.threads.find((t) => t.id === "wallpaper").messages.at(-1);
 const text = Buffer.from(sent.payload.parts[0].body.data, "base64url").toString();
