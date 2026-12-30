@@ -354,6 +354,13 @@ enum SelfTest {
                 view.setSelectedRange(NSRange(location: text.length, length: 0))
                 editor.add(NSImage(size: NSSize(width: 240, height: 120), flipped: false) { NSColor.systemTeal.setFill(); $0.fill(); return true })
                 view.insertText("\n以上です。", replacementRange: view.selectedRange())
+                // 行を消しても跡が残らないよう、入力部分は欄の下まである。
+                let end = (view.string as NSString).length
+                view.insertText("\n\n消す行", replacementRange: NSRange(location: end, length: 0))
+                await pause(0.5)
+                view.insertText("", replacementRange: NSRange(location: end, length: (view.string as NSString).length - end))
+                await pause(0.5)
+                precondition(view.frame.height >= view.enclosingScrollView!.contentSize.height)
             }
             await pause(1)
             shoot("rich")

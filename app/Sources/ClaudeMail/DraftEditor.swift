@@ -67,8 +67,10 @@ struct DraftEditor: NSViewRepresentable {
         context.coordinator.attach = attach
         handle.coordinator = context.coordinator
 
-        let scroll = NSScrollView()
-        scroll.drawsBackground = false
+        let scroll = EditorScroll()
+        // 背景を塗らないと、文が短くなったときに、消した行の跡が残る。
+        scroll.drawsBackground = true
+        scroll.backgroundColor = .white
         scroll.hasVerticalScroller = true
         scroll.documentView = view
         context.coordinator.load(draft)
@@ -318,6 +320,16 @@ private final class Picture: NSTextAttachment {
         bounds = CGRect(x: 0, y: 0, width: picture.size.width * scale, height: picture.size.height * scale)
     }
     required init?(coder: NSCoder) { nil }
+}
+
+/// 文が短くても、入力部分を欄の下まで広げる。余白を押しても書き始められる。
+private final class EditorScroll: NSScrollView {
+    override func tile() {
+        super.tile()
+        guard let view = documentView as? NSTextView, view.minSize.height != contentSize.height else { return }
+        view.minSize = NSSize(width: 0, height: contentSize.height)
+        view.sizeToFit()
+    }
 }
 
 /// 文は飾りなしで、画像はそのまま貼り付ける。
