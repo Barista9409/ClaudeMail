@@ -66,6 +66,7 @@ function work() {
         message({ id: "k0", from: `はな <${to}>`, to: "営業部 小林 <kobayashi@example.net>", subject: "年明けの打ち合わせについて", date: at(-2, 16, 30), labels: ["SENT"], text: "小林さん\n\n年明けの候補日をいくつかいただけますか。" }),
         message({ id: "k1", from: "営業部 小林 <kobayashi@example.net>", to, subject: "Re: 年明けの打ち合わせについて", date: at(-1, 15, 42), labels: IN, extra: [["References", "<k0@example.com>"], ["Cc", "佐藤 <sato@example.net>"]], text: "お疲れさまです。小林です。\n\n1月7日（木）の午前か、12日（火）の午後で調整できますか。1時間ほどです。" })),
       thread("expense", message({ from: "経理担当 <keiri@example.net>", to, subject: "経費精算の締め切り", date: at(-3, 10), labels: ["INBOX", "Label_9"], text: "12月分の経費精算は、1月5日（火）までに提出をお願いします。" })),
+      thread("sale", message({ from: "文具の店 <hello@stationery.example>", to, subject: "手帳の冬セール", date: at(-4, 10), labels: ["INBOX", "CATEGORY_PROMOTIONS"], extra: [["List-Unsubscribe", "<https://stationery.example/stop>"]], text: "全品20%引きです。ぜひご覧ください。" })),
       thread("invite", message({ from: "営業部 小林 <kobayashi@example.net>", to, subject: "招待：新年の顔合わせ", date: at(-5, 10), labels: [], text: "新年の顔合わせの招待です。", invite: ics(at(8, 13), at(8, 14)) })),
     ],
     calendars: [[to, "仕事", "#B4540A", "owner", true]],

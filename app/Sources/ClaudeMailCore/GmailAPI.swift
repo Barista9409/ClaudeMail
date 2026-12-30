@@ -66,7 +66,7 @@ public struct GmailAPI: Sendable {
     }
 
     func summary(_ id: String) async throws -> MailThread {
-        let headers = ["From", "To", "Subject", "Date"].map { ("metadataHeaders", $0) }
+        let headers = ["From", "To", "Cc", "Subject", "Date", "List-Unsubscribe", "List-Unsubscribe-Post", "List-Id", "Precedence", "Auto-Submitted"].map { ("metadataHeaders", $0) }
         return try await session.json(ThreadDTO.self, url("threads/\(id)", [("format", "metadata")] + headers)).thread(account)
     }
 
@@ -215,7 +215,9 @@ extension ThreadDTO.Message {
             text: (text ?? html.map(HTMLText.plain) ?? "").replacingOccurrences(of: "\r\n", with: "\n"),
             html: html, attachments: files, inlineImages: images,
             invite: ics.flatMap(Invite.init(ics:)), inviteFile: ics == nil ? icsFile : nil,
-            unsubscribe: Unsubscribe(header: header("List-Unsubscribe"), post: header("List-Unsubscribe-Post")))
+            unsubscribe: Unsubscribe(header: header("List-Unsubscribe"), post: header("List-Unsubscribe-Post")),
+            bulk: !header("List-Id").isEmpty || ["bulk", "list"].contains(header("Precedence").lowercased()),
+            automatic: !["", "no"].contains(header("Auto-Submitted").lowercased()))
     }
 
     private static func decode(_ data: Data) -> String {

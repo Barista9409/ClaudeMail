@@ -1,0 +1,59 @@
+import ClaudeMailCore
+import Foundation
+
+/// 受信トレイを、要返信・要確認・お知らせ・配信に分ける。
+extension AppModel {
+    private static var groupsFile: URL { folderURL.appendingPathComponent("groups.json") }
+
+    /// 今の一覧を分けて見せているか。検索の結果や、ほかのフォルダーは分けない。
+    var grouping: Bool { grouped && folder == .system("INBOX") && searched.isEmpty }
+
+    func group(_ thread: MailThread) -> MailGroup { groups.group(thread, known: contacts.hasWritten) }
+
+    var sections: [(group: MailGroup, threads: [MailThread])] {
+        let all = Dictionary(grouping: allThreads, by: group)
+        return MailGroup.allCases.map { ($0, all[$0] ?? []) }
+    }
+
+    func loadGroups() {
+        if !SelfTest.isOn, let saved = try? JSONDecoder().decode(GroupBook.self, from: Data(contentsOf: Self.groupsFile)) { groups = saved }
+    }
+    func saveGroups() {
+        guard !SelfTest.isOn, let data = try? JSONEncoder().encode(groups) else { return }
+        try? data.write(to: Self.groupsFile, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: Self.groupsFile.path)
+    }
+
+    /// 一覧の書き出しだけでは足りないメールの本文を、裏で少しずつ読んで決める。
+    func readForGroups(_ threads: [MailThread]) {
+        guard grouped else { return }
+        let wanted = threads.filter { groups.wantsBody($0, known: contacts.hasWritten) && reading.insert($0.id).inserted }
+        guard !wanted.isEmpty else { return }
+        Task {
+            for t in wanted {
+                if let thread = try? await gmail(t.account).thread(t.threadID) { await readGroup(thread) }
+                reading.remove(t.id)
+            }
+            saveGroups()
+        }
+    }
+    func readGroup(_ thread: MailThread) async {
+        guard let latest = thread.latest else { return }
+        await loadInvite(latest, account: thread.account)
+        let open = invite(latest).map { !$0.cancelled && $0.end > Date() && answers["\(thread.account)/\($0.uid)"] == nil }
+        groups.read(thread, invite: open)
+    }
+
+    func regroup(_ keys: [ThreadKey], to group: MailGroup) {
+        let threads = keys.compactMap(thread).filter { self.group($0) != group }
+        guard !threads.isEmpty else { return }
+        let before = groups
+        for t in threads { groups.teach(t, group) }
+        saveGroups()
+        let learned = group == .notice || group == .broadcast
+        toast = Toast(text: "「\(group.name)」に移しました" + (learned ? "。この差出人は次からここに入ります" : ""), button: "元に戻す") { [weak self] in
+            self?.groups = before
+            self?.saveGroups()
+        }
+    }
+}

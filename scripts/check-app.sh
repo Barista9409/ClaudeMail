@@ -9,7 +9,7 @@ PORT=8765
 node test/fake-google.mjs $PORT & GOOGLE=$!
 APP=
 swiftc -O scripts/drag.swift -o app/dist/drag
-(for name in open mail event; do
+(for name in group open mail event; do
   while [ ! -s "$SHOTS/drag-$name" ]; do sleep 0.2; done
   app/dist/drag $(cat "$SHOTS/drag-$name")
 done) & MOUSE=$!

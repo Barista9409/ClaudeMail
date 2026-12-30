@@ -36,6 +36,9 @@ public struct ContactBook: Codable, Equatable {
         for (key, var e) in entries where e.accounts.remove(account) != nil { entries[key] = e.accounts.isEmpty ? nil : e }
     }
 
+    /// こちらから送ったことのある相手か。
+    public func hasWritten(_ email: String) -> Bool { (entries[email.lowercased()]?.sent ?? 0) > 0 }
+
     private static let robots = ["noreply", "no-reply", "no_reply", "donotreply", "do-not-reply", "mailer-daemon"]
 
     public struct Suggestion: Identifiable, Equatable {

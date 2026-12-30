@@ -38,6 +38,10 @@ public struct MailMessage: Identifiable, Equatable {
     /// 招待が別に取り寄せる形で付いているとき。
     public var inviteFile: MailAttachment?
     public var unsubscribe: Unsubscribe?
+    /// 大勢に送る形のメール。
+    public var bulk = false
+    /// 仕組みが自動で送ったメール。
+    public var automatic = false
 
     public var isDraft: Bool { labels.contains("DRAFT") }
 }

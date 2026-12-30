@@ -72,6 +72,14 @@ final class AppModel: ObservableObject {
     private var askedText: [ThreadKey: String] = [:]
     private var server: BridgeServer?
 
+    // 受信トレイのグループ（Groups.swift）
+    @Published var groups = GroupBook()
+    @Published var grouped = UserDefaults.standard.object(forKey: "grouped") as? Bool ?? true { didSet { UserDefaults.standard.set(grouped, forKey: "grouped") } }
+    @Published var folded = Set((UserDefaults.standard.stringArray(forKey: "folded") ?? ["broadcast"]).compactMap(MailGroup.init)) {
+        didSet { UserDefaults.standard.set(folded.map(\.rawValue), forKey: "folded") }
+    }
+    var reading: Set<ThreadKey> = []
+
     // 相手・署名・新着（MailExtras.swift）
     var contacts = ContactBook()
     var scanned: Set<String> = []
@@ -335,7 +343,10 @@ final class AppModel: ObservableObject {
     /// 検索は、迷惑メールとゴミ箱の中を除いて、すべてのメールから探す。
     var scope: Folder { searched.isEmpty || [.system("SPAM"), .system("TRASH")].contains(folder) ? folder : .all }
 
-    var visibleThreads: [MailThread] {
+    /// 画面に並んでいる順。グループに分けているときは、たたんだ所を含まない。
+    var visibleThreads: [MailThread] { grouping ? sections.filter { !folded.contains($0.group) }.flatMap(\.threads) : allThreads }
+
+    var allThreads: [MailThread] {
         ThreadMerge.merge(shownAccounts.compactMap { a in lists[a.email].map { ($0.threads, $0.next != nil) } })
     }
     var hasMore: Bool { shownAccounts.contains { lists[$0.email]?.next != nil } }
@@ -412,6 +423,7 @@ final class AppModel: ObservableObject {
             lists[email] = list
             errors[email] = nil
             if folder != .system("SPAM") { meet(page.threads) }
+            if folder == .system("INBOX") { readForGroups(page.threads) }
             for key in Set(windows.keys).union([selectedID].compactMap { $0 }) where key.account == email {
                 if let new = page.threads.first(where: { $0.id == key }), full[key]?.historyID != new.historyID { load(key) }
             }
@@ -435,6 +447,7 @@ final class AppModel: ObservableObject {
                     let ids = Set(lists[a.email]?.threads.map(\.threadID) ?? [])
                     lists[a.email]?.threads += page.threads.filter { !ids.contains($0.threadID) }
                     lists[a.email]?.next = page.next
+                    if folder == .system("INBOX") { readForGroups(page.threads) }
                 } catch { fail("続きを読み込めませんでした", error); break }
             }
             if now == generation { loading = false }
@@ -485,6 +498,7 @@ final class AppModel: ObservableObject {
             do {
                 let thread = try await gmail(key.account).thread(key.id)
                 full[key] = thread
+                if grouped, thread.labels.contains("INBOX") { Task { await readGroup(thread) } }
                 guard selectedID == key || windows[key] != nil else { return }
                 if thread.unread { change([key], remove: ["UNREAD"]) }
                 // 下書きの一覧から開いたら、すぐ続きを書けるようにする。

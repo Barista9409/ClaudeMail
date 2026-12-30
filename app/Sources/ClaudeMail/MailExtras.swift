@@ -10,6 +10,7 @@ extension AppModel {
         if !SelfTest.isOn {
             contacts = (try? JSONDecoder().decode(ContactBook.self, from: Data(contentsOf: Self.contactsFile))) ?? ContactBook()
         }
+        loadGroups()
         try? FileManager.default.removeItem(at: Self.previewFolder)
         Notifier.shared.listen()
         Notifier.shared.open = { [weak self] key in
@@ -23,6 +24,8 @@ extension AppModel {
     func forget(_ email: String) {
         contacts.remove(account: email)
         saveContacts()
+        groups.remove(account: email)
+        saveGroups()
         scanned.remove(email)
         senders[email] = nil
         signatures[email] = nil
@@ -105,6 +108,8 @@ extension AppModel {
         do {
             try await calendarAPI(account).answer(answer, to: invite.uid)
             answers["\(account)/\(invite.uid)"] = answer
+            for thread in full.values where thread.account == account && thread.latest.flatMap({ self.invite($0) })?.uid == invite.uid { groups.read(thread, invite: false) }
+            saveGroups()
             toast = Toast(text: "「\(answer.name)」と返事をしました")
             calendar.reload()
         } catch { fail("返事ができませんでした", error) }

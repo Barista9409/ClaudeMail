@@ -35,7 +35,17 @@ enum SelfTest {
             model.rename("hana@work.example", to: "仕事")
             let news = ThreadKey(account: "hana@example.com", id: "news")
             let wallpaper = ThreadKey(account: "hana@example.com", id: "wallpaper")
-            await until { model.visibleThreads.count >= 5 }
+            await until { model.allThreads.count >= 6 }
+            // 受信トレイを 4 つに分ける。
+            @MainActor func names(_ g: MailGroup) -> Set<String> { Set(model.sections.first { $0.group == g }!.threads.map(\.threadID)) }
+            await until { names(.reply) == ["wallpaper", "meeting", "expense"] && names(.check).isEmpty && names(.notice) == ["news", "trip"] && names(.broadcast) == ["sale"] }
+            await pause(1)
+            shoot("groups")
+            // 「お知らせ」へ引きずると、その差出人を覚える。
+            await drag("group", from: "row:expense", to: "group:お知らせ")
+            await until { names(.notice) == ["news", "trip", "expense"] && names(.reply) == ["wallpaper", "meeting"] }
+            model.toast?.action()
+            await until { names(.reply).contains("expense") }
             model.select(news)
             await pause(3)
             shoot("html")

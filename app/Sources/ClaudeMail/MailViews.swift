@@ -249,6 +249,8 @@ private struct LabelItem: Identifiable {
 
 private struct ThreadList: View {
     @EnvironmentObject var model: AppModel
+    /// ドラッグしてきたメールが載っているグループ。
+    @State private var over: MailGroup?
     @FocusState private var searching: Bool
 
     var body: some View {
@@ -257,6 +259,9 @@ private struct ThreadList: View {
                 Text(model.searched.isEmpty ? model.folder.name : "「\(model.searched)」の検索結果").font(.system(size: 15, weight: .bold)).lineLimit(1)
                 Spacer()
                 if model.loading { ProgressView().controlSize(.small) }
+                if model.folder == .system("INBOX"), model.searched.isEmpty {
+                    IconButton(title: model.grouped ? "分けずに新しい順で見る" : "要返信・要確認・お知らせ・配信に分ける", icon: model.grouped ? "list.bullet" : "rectangle.grid.1x2") { model.grouped.toggle() }
+                }
                 IconButton(title: "新しいメールを確かめる（⌘R）", icon: "arrow.clockwise") { model.refresh(quiet: false) }
             }
             .padding(EdgeInsets(top: 12, leading: 14, bottom: 4, trailing: 8))
@@ -278,13 +283,19 @@ private struct ThreadList: View {
                     .frame(maxWidth: .infinity, alignment: .leading).background(Color(hex: 0xFBE9DC))
             }
             Rectangle().fill(Theme.line).frame(height: 1)
-            let threads = model.visibleThreads
+            let threads = model.allThreads
             ScrollViewReader { scroll in
                 ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(threads) { t in
-                            ThreadRow(thread: t, selected: model.newKey == nil && (model.selectedID == t.id && model.picked.isEmpty || model.picked.contains(t.id)))
-                        }
+                    LazyVStack(spacing: 0, pinnedViews: .sectionHeaders) {
+                        if model.grouping {
+                            ForEach(model.sections, id: \.group) { s in
+                                Section {
+                                    if !model.folded.contains(s.group) { ForEach(s.threads) { t in row(t).modifier(GroupDrop(group: s.group, over: $over)) } }
+                                } header: {
+                                    GroupHeader(group: s.group, count: s.threads.count, over: over == s.group).modifier(GroupDrop(group: s.group, over: $over))
+                                }
+                            }
+                        } else { ForEach(threads) { row($0) } }
                         if model.hasMore { Button("続きを読み込む") { model.loadMore() }.buttonStyle(ActionStyle()).padding(16) }
                     }
                     if threads.isEmpty, !model.loading {
@@ -296,6 +307,10 @@ private struct ThreadList: View {
         }
         .background(Theme.list)
         .onChange(of: model.searchFocus) { searching = true }
+    }
+
+    private func row(_ t: MailThread) -> some View {
+        ThreadRow(thread: t, selected: model.newKey == nil && (model.selectedID == t.id && model.picked.isEmpty || model.picked.contains(t.id)))
     }
 
     /// どのアカウントのメールを並べるか。
@@ -322,6 +337,45 @@ private struct ThreadList: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain).help(a?.email ?? "すべてのアカウント").accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
+private struct GroupHeader: View {
+    @EnvironmentObject var model: AppModel
+    var group: MailGroup
+    var count: Int
+    var over: Bool
+
+    var body: some View {
+        let folded = model.folded.contains(group)
+        Button { if folded { model.folded.remove(group) } else { model.folded.insert(group) } } label: {
+            HStack(spacing: 8) {
+                Image(systemName: folded ? "chevron.right" : "chevron.down").font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.sub).frame(width: 10)
+                Text(group.name).font(.system(size: 13, weight: .bold)).foregroundStyle(group == .reply && count > 0 ? Theme.accent : Theme.ink)
+                Text("\(count)").font(.system(size: 12)).foregroundStyle(Theme.sub)
+                Spacer()
+            }
+            .padding(.horizontal, 14).frame(height: 32)
+            .background(over ? Theme.selected : Theme.side)
+            .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).help(group.detail).accessibilityLabel("\(group.name)、\(count) 件").accessibilityValue(folded ? "たたんでいます" : "開いています")
+        .testSpot("group:\(group.name)")
+    }
+}
+
+private struct GroupDrop: ViewModifier {
+    @EnvironmentObject var model: AppModel
+    var group: MailGroup
+    @Binding var over: MailGroup?
+
+    func body(content: Content) -> some View {
+        content.dropDestination(for: MailDrag.self) { items, _ in
+            over = nil
+            model.regroup(items.flatMap(\.keys), to: group)
+            return true
+        } isTargeted: { on in if on { over = group } else if over == group { over = nil } }
     }
 }
 
@@ -455,6 +509,13 @@ private struct ThreadMenu: View {
         }
         Button(threads.allSatisfy(\.starred) ? "スターを外す" : "スターを付ける") { model.toggleStar(keys) }
         Menu("移動") { MoveItems(keys: keys) }
+        if model.grouping {
+            Menu("グループを変える") {
+                ForEach(MailGroup.allCases, id: \.self) { g in
+                    Button(g.name) { model.regroup(keys, to: g) }.disabled(threads.allSatisfy { model.group($0) == g })
+                }
+            }
+        }
         if accounts.count == 1, let account = accounts.first {
             Menu("ラベルを付ける・外す") {
                 ForEach((model.labels[account] ?? []).filter(\.isUser)) { l in
