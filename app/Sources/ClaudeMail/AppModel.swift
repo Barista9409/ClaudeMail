@@ -16,11 +16,14 @@ final class AppModel: ObservableObject {
         var button: String?
         var action: () -> Void = {}
     }
-    struct List { var threads: [MailThread] = []; var next: String? }
+    struct List: Equatable { var threads: [MailThread] = []; var more = false; var token: String? }
     enum Screen { case mail, calendar }
 
     // 表示
-    @Published var screen = Screen.mail
+    @Published var screen = Screen.mail {
+        didSet { if screen != oldValue { NSApp.keyWindow?.makeFirstResponder(nil) } }
+    }
+    @Published var sidebar = UserDefaults.standard.object(forKey: "sidebar") as? Bool ?? true { didSet { UserDefaults.standard.set(sidebar, forKey: "sidebar") } }
     @Published var folder = Folder.system("INBOX")
     @Published var filter: String?
     @Published var query = ""
@@ -38,10 +41,34 @@ final class AppModel: ObservableObject {
     @Published var toast: Toast?
     @Published private(set) var loading = false
     private var listing: Task<Void, Never>?
-    /// 前に開いたフォルダーの一覧。開き直したときは、まずこれを出し、裏で新しくする。
-    private var shelves: [Folder: [String: List]] = [:]
-    /// いま出している一覧のフォルダー。検索の結果なら nil。
-    private var shelf: Folder?
+    /// アカウントごとの、この Mac に置いた控え。一覧はここから出し、Gmail とは変わった分だけをやり取りする。
+    private(set) var stores: [String: MailStore] = [:]
+    let cache = MailCache(AppModel.folderURL.appendingPathComponent("cache", isDirectory: true))
+    private var syncing: [String: Task<Bool, Error>] = [:]
+    private var unsaved: Set<String> = []
+    private var saveStores: Task<Void, Never>?
+    /// 数え直すラベル。続けて片づけたときは、まとめて 1 回にする。
+    private var recounting: [String: Set<String>] = [:]
+    /// 起動してから、ラベルをすべて数えたアカウント。
+    private var counted: Set<String> = []
+    private var opening: Task<Void, Never>?
+    /// 開けなかったメールと、その理由。
+    @Published private(set) var unopened: [ThreadKey: String] = [:]
+    /// 開いたときに未読だったメール。たたまずに見せる。
+    @Published private(set) var fresh: [ThreadKey: Set<String>] = [:]
+    /// 送る前の 5 秒間だけ出す知らせ。ほかの知らせに消されないよう、分けてある。
+    @Published private(set) var outbox: Toast?
+    /// 添付を読み込んでいるメール。終わるまで送れない。
+    @Published private(set) var attaching: Set<ThreadKey> = []
+    /// 開いている途中の添付。
+    @Published private(set) var fetching: Set<String> = []
+    private let files: NSCache<NSString, NSData> = {
+        let new = NSCache<NSString, NSData>()
+        new.totalCostLimit = 200_000_000
+        return new
+    }()
+    /// 値が変わるたびに、宛先か本文へ移る。
+    @Published private(set) var writeFocus = Focus()
 
     // 別の窓
     /// 1 通だけで開いている窓。
@@ -51,7 +78,12 @@ final class AppModel: ObservableObject {
 
     // メール
     @Published private(set) var lists: [String: List] = [:]
-    @Published private(set) var labels: [String: [MailLabel]] = [:]
+    @Published private(set) var labels: [String: [MailLabel]] = [:] {
+        didSet {
+            let unread = labels.values.joined().filter { $0.id == "INBOX" }.reduce(0) { $0 + $1.unread }
+            NSApp?.dockTile.badgeLabel = unread > 0 ? "\(unread)" : nil
+        }
+    }
     @Published private(set) var full: [ThreadKey: MailThread] = [:]
     @Published private(set) var errors: [String: GoogleError] = [:]
 
@@ -78,7 +110,9 @@ final class AppModel: ObservableObject {
     private var server: BridgeServer?
 
     // 受信トレイのグループ（Groups.swift）
-    @Published var groups = GroupBook()
+    @Published var groups = GroupBook() { didSet { known = [:] } }
+    /// 一度決めたグループ。画面を描くたびに決め直さない。
+    var known: [ThreadKey: (version: String, group: MailGroup)] = [:]
     @Published var grouped = UserDefaults.standard.object(forKey: "grouped") as? Bool ?? true { didSet { UserDefaults.standard.set(grouped, forKey: "grouped") } }
     @Published var folded = Set((UserDefaults.standard.stringArray(forKey: "folded") ?? ["broadcast"]).compactMap(MailGroup.init)) {
         didSet { UserDefaults.standard.set(folded.map(\.rawValue), forKey: "folded") }
@@ -97,8 +131,10 @@ final class AppModel: ObservableObject {
         didSet { UserDefaults.standard.set(notifies, forKey: "notifies"); if notifies { Notifier.shared.ask() } }
     }
     @Published var notifiesAds = UserDefaults.standard.bool(forKey: "notifiesAds") { didSet { UserDefaults.standard.set(notifiesAds, forKey: "notifiesAds") } }
-    var unreadSeen: [String: [String: String]] = [:]
     var noticed: Set<String> = []
+    /// 起動してから、返事を尋ねた招待。
+    var asked: Set<String> = []
+    func busy(_ file: String, _ on: Bool) { if on { fetching.insert(file) } else { fetching.remove(file) } }
     let started = Date()
     /// 招待への返事。`アカウント/UID` ごと。
     @Published var answers: [String: Invite.Answer] = [:]
@@ -178,10 +214,16 @@ final class AppModel: ObservableObject {
         }
         calendar.report = { [weak self] in self?.fail($0, $1) }
         calendar.say = { [weak self] text, undo in self?.toast = Toast(text: text, button: "元に戻す", action: undo) }
+        if SelfTest.isOn { try? FileManager.default.removeItem(at: Self.folderURL.appendingPathComponent("cache")) }
+        calendar.cache = cache
+        calendar.tell = { [weak self] in self?.toast = Toast(text: $0) }
         startExtras()
         do { vault = try store.load() } catch { fail("Google のログイン情報を読めませんでした", error) }
         accountsChanged()
-        updater.prepare = { [weak self] in await self?.finish() }
+        updater.prepare = { [weak self] in
+            guard let self, await !self.finish() else { return true }
+            return Self.leaveAnyway()
+        }
         updater.vault = { [weak self] in self?.vault ?? Vault() }
         NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { [weak self] note in
             guard let window = note.object as? NSWindow else { return }
@@ -192,7 +234,10 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func stop() { server?.stop() }
+    func stop() {
+        server?.stop()
+        for email in unsaved { if let store = stores[email] { cache.save(store, email) } }
+    }
 
     // MARK: 窓
 
@@ -218,13 +263,12 @@ final class AppModel: ObservableObject {
     }
 
     func openWindow(_ key: ThreadKey) {
-        if full[key] == nil { load(key) }
         opener?(id: "mail", value: key)
     }
     func opened(_ key: ThreadKey, in window: NSWindow) {
         guard windows[key] !== window else { return }
         windows[key] = window
-        if full[key] == nil { load(key) }
+        load(key, reading: true)
     }
 
     func showCalendar() {
@@ -323,7 +367,10 @@ final class AppModel: ObservableObject {
         sessions[email] = nil
         forget(email)
         lists[email] = nil
-        for folder in Array(shelves.keys) { shelves[folder]?[email] = nil }
+        stores[email] = nil
+        unsaved.remove(email)
+        counted.remove(email)
+        cache.remove(email)
         labels[email] = nil
         errors[email] = nil
         full = full.filter { $0.key.account != email }
@@ -339,6 +386,11 @@ final class AppModel: ObservableObject {
             for a in accounts where sessions[a.email] == nil {
                 sessions[a.email] = GoogleSession(client: client, refreshToken: a.refreshToken, endpoints: endpoints)
             }
+        }
+        for a in accounts where stores[a.email] == nil {
+            let saved = cache.mail(a.email) ?? MailStore()
+            stores[a.email] = saved
+            labels[a.email] = saved.labels
         }
         calendar.use(accounts.compactMap { a in sessions[a.email].map { CalendarAPI(session: $0, account: a.email) } })
         reload()
@@ -363,9 +415,9 @@ final class AppModel: ObservableObject {
     var visibleThreads: [MailThread] { grouping ? sections.filter { !folded.contains($0.group) }.flatMap(\.threads) : allThreads }
 
     var allThreads: [MailThread] {
-        ThreadMerge.merge(shownAccounts.compactMap { a in lists[a.email].map { ($0.threads, $0.next != nil) } })
+        ThreadMerge.merge(shownAccounts.compactMap { a in lists[a.email].map { ($0.threads, $0.more) } })
     }
-    var hasMore: Bool { shownAccounts.contains { lists[$0.email]?.next != nil } }
+    var hasMore: Bool { shownAccounts.contains { lists[$0.email]?.more == true } }
     var selected: MailThread? { selectedID.flatMap { full[$0] } }
 
     func count(_ folder: Folder) -> Int {
@@ -401,64 +453,80 @@ final class AppModel: ObservableObject {
     private func unselect() { selectedID = nil; picked = []; anchor = nil }
 
     func reload() {
-        if let shelf { shelves[shelf] = lists }
-        shelf = searched.isEmpty ? scope : nil
-        lists = shelf.flatMap { shelves[$0] } ?? [:]
+        lists = [:]
+        for a in accounts { publish(a.email) }
         refresh(quiet: false)
     }
 
-    func refresh(quiet: Bool) {
+    /// 控えから、いま見ている一覧を画面に写す。
+    private func publish(_ email: String) {
+        guard searched.isEmpty else { return }
+        let new = stores[email]?.list(scope).map { List(threads: $0.threads, more: $0.more) }
+        if lists[email] != new { lists[email] = new }
+    }
+
+    private func keep(_ email: String) {
+        unsaved.insert(email)
+        guard saveStores == nil else { return }
+        saveStores = Task {
+            try? await Task.sleep(for: .seconds(3))
+            saveStores = nil
+            for email in unsaved {
+                guard let store = stores[email] else { continue }
+                Task.detached(priority: .utility) { [cache] in cache.save(store, email) }
+            }
+            unsaved = []
+        }
+    }
+
+    /// `quiet` は 60 秒ごとの確認。`thorough` は、人が「確かめる」を押したとき。
+    func refresh(quiet: Bool, thorough: Bool = false) {
         generation += 1
         let now = generation
-        let (folder, searched) = (scope, searched)
+        let (folder, searched, shown) = (scope, searched, shownAccounts)
         if !quiet { loading = true }
         // 前のフォルダーの読み込みが残っていたら、やめる。読めた分は覚えてあるので、無駄にならない。
         listing?.cancel()
         listing = Task {
             await GoogleSession.$ceiling.withValue(GoogleSession.listing) {
                 await withTaskGroup(of: Void.self) { group in
-                    for a in shownAccounts { group.addTask { await self.loadFirst(a.email, folder, searched, now, quiet) } }
+                    for a in shown { group.addTask { await self.update(a.email, folder, searched, now, thorough) } }
                 }
             }
             guard now == generation else { return }
             loading = false
-            // 新着と相手の確認は、一覧のあとに、余りの分で行う。
+            if notifies, !SelfTest.isOn { Notifier.shared.ask() }
             for a in accounts {
-                Task { await GoogleSession.$ceiling.withValue(GoogleSession.background) { await checkNew(a.email); await learn(a.email) } }
+                let hidden = !shown.contains { $0.email == a.email }
+                Task {
+                    await GoogleSession.$ceiling.withValue(GoogleSession.background) {
+                        if hidden { _ = try? await sync(a.email) }
+                        await learn(a.email)
+                    }
+                }
             }
         }
-        for a in accounts {
-            Task { if let new = try? await gmail(a.email).labels() { labels[a.email] = new } }
-        }
-        if screen == .calendar || calendarWindow != nil { calendar.reload() }
+        for a in accounts where counted.insert(a.email).inserted || thorough { Task { await reloadLabels(a.email) } }
+        if screen == .calendar || calendarWindow != nil { calendar.reload(thorough: thorough) }
     }
 
-    private func loadFirst(_ email: String, _ folder: Folder, _ query: String, _ now: Int, _ quiet: Bool) async {
+    private func update(_ email: String, _ folder: Folder, _ query: String, _ now: Int, _ thorough: Bool) async {
         do {
-            let old = lists[email]
-            let known = Dictionary((old?.threads ?? []).map { ($0.threadID, $0) }) { $1 }
-            // 初めて開くフォルダーは、上の数件だけ先に出す。読んだ分は使い回すので、二度読みにはならない。
-            if old == nil {
-                let top = try await gmail(email).list(folder, query: query, page: nil, max: 12)
-                guard now == generation else { return }
-                if !top.threads.isEmpty { lists[email] = List(threads: top.threads) }
+            if query.isEmpty {
+                let first = stores[email]?.needsList(folder) ?? true
+                // 初めて開くフォルダーは、先に一覧を出す。前に開いたものは、変わった分だけ確かめる。
+                if !first || stores[email]?.history == nil { try await sync(email) }
+                if first || thorough || stores[email]?.needsList(folder) == true { try await loadTop(email, folder) }
+                if first { try await sync(email) }
+            } else {
+                let changed = try await sync(email)
+                if changed || thorough || lists[email] == nil {
+                    let page = try await gmail(email).list(folder, query: query, page: nil, known: stores[email]?.threads ?? [:])
+                    guard now == generation else { return }
+                    lists[email] = List(threads: page.threads, more: page.next != nil, token: page.next)
+                }
             }
-            let page = try await gmail(email).list(folder, query: query, page: nil, known: known)
-            guard now == generation else { return }
-            var list = List(threads: page.threads, next: page.next)
-            // 続きまで読み込んであるときは、古い側を残す。
-            if let old, let floor = page.threads.map(\.date).min(), page.next != nil, old.threads.count > page.threads.count {
-                let ids = Set(page.threads.map(\.threadID))
-                list.threads += old.threads.filter { $0.date < floor && !ids.contains($0.threadID) }
-                list.next = old.next
-            }
-            lists[email] = list
-            errors[email] = nil
-            if folder != .system("SPAM") { meet(page.threads) }
-            if folder == .system("INBOX") { readForGroups(page.threads) }
-            for key in Set(windows.keys).union([selectedID].compactMap { $0 }) where key.account == email {
-                if let new = page.threads.first(where: { $0.id == key }), full[key]?.historyID != new.historyID { load(key) }
-            }
+            if errors[email] != nil { errors[email] = nil }
         } catch {
             guard now == generation, !(error is CancellationError) else { return }
             errors[email] = error as? GoogleError ?? GoogleError(error.localizedDescription)
@@ -466,23 +534,109 @@ final class AppModel: ObservableObject {
         }
     }
 
+    private func loadTop(_ email: String, _ folder: Folder) async throws {
+        let api = try gmail(email)
+        // 何も出ていないときは、上の数件だけ先に出す。読んだ分は使い回すので、二度読みにはならない。
+        if stores[email]?.list(folder) == nil {
+            let top = try await api.list(folder, query: "", page: nil, known: stores[email]?.threads ?? [:], max: 12)
+            if !top.threads.isEmpty { stores[email]?.setTop(folder, top); publish(email) }
+        }
+        let page = try await api.list(folder, query: "", page: nil, known: stores[email]?.threads ?? [:])
+        stores[email]?.setTop(folder, page)
+        settle(email, page.threads, folder == .system("SPAM") ? [] : page.threads)
+    }
+
+    /// 新しく読んだ分を、画面・相手の候補・グループ分けに行き渡らせる。
+    private func settle(_ email: String, _ threads: [MailThread], _ met: [MailThread]) {
+        publish(email)
+        keep(email)
+        meet(met)
+        readForGroups(threads.filter { Folder.system("INBOX").holds($0) })
+        for key in Set(windows.keys).union([selectedID].compactMap { $0 }) where key.account == email {
+            guard let new = stores[email]?.threads[key.id], let old = full[key] else { continue }
+            if let same = old.refreshed(by: new) { if same != old { full[key] = same } } else { load(key) }
+        }
+    }
+
+    /// 前に確かめた後の変化だけを受け取る。何か変わっていたら true。同じアカウントで重なったら、1 本にまとめる。
+    @discardableResult
+    private func sync(_ email: String) async throws -> Bool {
+        if let running = syncing[email] { return try await running.value }
+        let task = Task { try await pull(email) }
+        syncing[email] = task
+        defer { syncing[email] = nil }
+        return try await task.value
+    }
+
+    private func pull(_ email: String) async throws -> Bool {
+        let api = try gmail(email)
+        guard let start = stores[email]?.history else {
+            let version = try await api.version()
+            stores[email]?.history = version
+            return true
+        }
+        let changes: MailChanges
+        do { changes = try await api.changes(since: start) } catch let e as GoogleError where e.kind == .notFound {
+            // 長く開かなかったなどで、続きを教えてもらえない。読み直す。
+            let version = try await api.version()
+            stores[email]?.distrust()
+            stores[email]?.history = version
+            await reloadLabels(email)
+            return true
+        }
+        guard !changes.steps.isEmpty else {
+            stores[email]?.history = changes.latest
+            return false
+        }
+        let touched = changes.threads
+        func names() -> Set<String> { touched.reduce(into: []) { $0.formUnion(stores[email]?.threads[$1]?.labels ?? []) } }
+        var moved = names()
+        let wanted = stores[email]?.apply(changes) ?? []
+        publish(email)
+        var new: [MailThread] = []
+        if wanted.count > 150 { stores[email]?.distrust() } else {
+            for (id, thread) in try await inOrder(wanted, { id in (id, try await api.summary(id, version: nil)) }) {
+                if let thread { stores[email]?.put(thread); new.append(thread) } else { stores[email]?.drop(id) }
+            }
+        }
+        stores[email]?.history = changes.latest
+        moved.formUnion(names())
+        settle(email, new, new.filter { !$0.labels.contains("SPAM") })
+        recount(email, moved.union(changes.labels))
+        tellNew(email, new)
+        return true
+    }
+
     func loadMore() {
         guard !loading else { return }
         loading = true
         let (now, folder, searched) = (generation, scope, searched)
         Task {
-            for a in shownAccounts {
-                guard let next = lists[a.email]?.next else { continue }
+            for a in shownAccounts where lists[a.email]?.more == true {
                 do {
-                    let page = try await GoogleSession.$ceiling.withValue(GoogleSession.listing) { try await gmail(a.email).list(folder, query: searched, page: next) }
-                    guard now == generation else { return }
-                    let ids = Set(lists[a.email]?.threads.map(\.threadID) ?? [])
-                    lists[a.email]?.threads += page.threads.filter { !ids.contains($0.threadID) }
-                    lists[a.email]?.next = page.next
-                    if folder == .system("INBOX") { readForGroups(page.threads) }
+                    try await GoogleSession.$ceiling.withValue(GoogleSession.listing) {
+                        if searched.isEmpty { try await deepen(a.email, folder) } else {
+                            let page = try await gmail(a.email).list(folder, query: searched, page: lists[a.email]?.token, known: stores[a.email]?.threads ?? [:])
+                            guard now == generation else { return }
+                            let ids = Set(lists[a.email]?.threads.map(\.threadID) ?? [])
+                            lists[a.email]?.threads += page.threads.filter { !ids.contains($0.threadID) }
+                            (lists[a.email]?.more, lists[a.email]?.token) = (page.next != nil, page.next)
+                        }
+                    }
                 } catch { fail("続きを読み込めませんでした", error); break }
             }
             if now == generation { loading = false }
+        }
+    }
+    private func deepen(_ email: String, _ folder: Folder) async throws {
+        var token = stores[email]?.token(folder), query = ""
+        // 前に終えたときの続きは、いちばん古いメールの日時から探す。
+        if token == nil, let oldest = stores[email]?.list(folder)?.threads.last?.date { query = "before:\(Int(oldest.timeIntervalSince1970) + 1)" }
+        while true {
+            let page = try await gmail(email).list(folder, query: query, page: token, known: stores[email]?.threads ?? [:])
+            let added = stores[email]?.append(folder, page, resumable: query.isEmpty) ?? 0
+            token = page.next
+            if added > 0 || token == nil { settle(email, page.threads, []); return }
         }
     }
 
@@ -493,7 +647,7 @@ final class AppModel: ObservableObject {
         picked = []
         anchor = key
         selectedID = key
-        load(key, opening: true)
+        load(key, byUser: true)
     }
 
     /// 一覧の行を押したとき。Shift で範囲、⌘ で 1 件ずつ足せる。
@@ -525,49 +679,99 @@ final class AppModel: ObservableObject {
         if let next = ids[safe: now.map { $0 + by } ?? 0] { select(next) }
     }
 
-    private func load(_ key: ThreadKey, opening: Bool = false) {
-        Task {
+    /// 前に読んだ本文が今も同じなら、それを使う。`patient` なら、続けて送っている間は取り寄せない。
+    func body(_ key: ThreadKey, patient: Bool = false) async throws -> MailThread {
+        if let summary = stores[key.account]?.threads[key.id] ?? lists[key.account]?.threads.first(where: { $0.id == key }) {
+            if let same = full[key]?.refreshed(by: summary) { return same }
+            if let same = await Task.detached(operation: { [cache] in cache.body(key) }).value?.refreshed(by: summary) { return same }
+        }
+        if patient { try await Task.sleep(for: .milliseconds(150)) }
+        let new = try await gmail(key.account).thread(key.id)
+        Task.detached(priority: .utility) { [cache] in cache.save(body: new) }
+        return new
+    }
+
+    /// `byUser` は、人が一覧から選んだとき。既読にするのは、人が開いたときだけ。
+    private func load(_ key: ThreadKey, byUser: Bool = false, reading: Bool = false) {
+        let task = Task {
             do {
-                let thread = try await gmail(key.account).thread(key.id)
-                full[key] = thread
+                let thread = try await body(key, patient: byUser)
+                if Task.isCancelled { return }
+                if full[key] != thread { full[key] = thread }
+                unopened[key] = nil
                 if grouped, thread.labels.contains("INBOX") { Task { await readGroup(thread) } }
                 guard selectedID == key || windows[key] != nil else { return }
-                if thread.unread { change([key], remove: ["UNREAD"]) }
+                if byUser || reading {
+                    let new = Set(thread.messages.filter { $0.labels.contains("UNREAD") }.map(\.id))
+                    if fresh[key] != new { fresh[key] = new }
+                    if !new.isEmpty { change([key], remove: ["UNREAD"]) }
+                }
                 // 下書きの一覧から開いたら、すぐ続きを書けるようにする。
-                if opening, folder == .system("DRAFT"), let last = thread.messages.last(where: \.isDraft) {
+                if byUser, folder == .system("DRAFT"), let last = thread.messages.last(where: \.isDraft) {
                     if outgoing[key] == nil { resume(last, in: thread) } else { composing.insert(key) }
                 }
             } catch {
-                if selectedID == key || windows[key] != nil { fail("メールを開けませんでした", error) }
+                guard !(error is CancellationError), !Task.isCancelled, selectedID == key || windows[key] != nil, full[key] == nil else { return }
+                unopened[key] = error.localizedDescription
             }
         }
+        if byUser { opening?.cancel(); opening = task }
     }
+    func retry(_ key: ThreadKey) { unopened[key] = nil; load(key, byUser: selectedID == key, reading: true) }
 
-    func thread(_ key: ThreadKey) -> MailThread? { lists[key.account]?.threads.first { $0.id == key } ?? full[key] }
+    func thread(_ key: ThreadKey) -> MailThread? {
+        lists[key.account]?.threads.first { $0.id == key } ?? stores[key.account]?.threads[key.id] ?? full[key]
+    }
 
     func change(_ keys: [ThreadKey], add: Set<String> = [], remove: Set<String> = []) {
         for key in keys { apply(key, add: add, remove: remove) }
+        // 未読に戻したら、Gmail と同じように一覧へ戻る。
+        if add.contains("UNREAD"), let open = selectedID, keys.contains(open) { unselect() }
         Task {
             do {
                 _ = try await inOrder(keys) { key in try await self.gmail(key.account).modify(key.id, add: add, remove: remove) }
-                Set(keys.map(\.account)).forEach(refreshLabels)
-            } catch { fail("変更できませんでした", error); refresh(quiet: true) }
+                recount(keys, add.union(remove))
+            } catch { undone(keys, "変更できませんでした", error) }
+        }
+    }
+    /// 失敗したら、画面だけ変わったままにならないよう、Gmail から読み直す。
+    private func undone(_ keys: [ThreadKey], _ title: String, _ error: Error) {
+        fail(title, error)
+        for (email, some) in Dictionary(grouping: keys, by: \.account) { stores[email]?.distrust(some.map(\.id)) }
+        refresh(quiet: true)
+    }
+    private func recount(_ keys: [ThreadKey], _ changed: Set<String>) {
+        for (email, some) in Dictionary(grouping: keys, by: \.account) {
+            recount(email, some.reduce(into: changed) { $0.formUnion(thread($1)?.labels ?? []) })
+        }
+    }
+    private func recount(_ email: String, _ changed: Set<String>) {
+        let waiting = recounting[email] != nil
+        recounting[email, default: []].formUnion(changed)
+        guard !waiting else { return }
+        Task {
+            try? await Task.sleep(for: .milliseconds(700))
+            let changed = recounting.removeValue(forKey: email) ?? []
+            if !changed.isEmpty { await reloadLabels(email, changed: changed) }
         }
     }
     func toggleStar(_ keys: [ThreadKey]) {
         if keys.allSatisfy({ thread($0)?.starred == true }) { change(keys, remove: ["STARRED"]) } else { change(keys, add: ["STARRED"]) }
     }
-    private func refreshLabels(_ email: String) { Task { await reloadLabels(email) } }
-    func reloadLabels(_ email: String) async { if let new = try? await gmail(email).labels() { labels[email] = new } }
+    /// `changed` を渡すと、そのラベルだけを数え直す。
+    func reloadLabels(_ email: String, changed: Set<String>? = nil) async {
+        let old = changed == nil ? [] : stores[email]?.labels ?? []
+        guard let new = try? await gmail(email).labels(old, changed: changed ?? []), stores[email] != nil else { return }
+        stores[email]?.labels = new
+        if labels[email] != new { labels[email] = new }
+        keep(email)
+    }
     private func apply(_ key: ThreadKey, add: Set<String>, remove: Set<String>) {
         full[key]?.setLabels(add: add, remove: remove)
+        stores[key.account]?.setLabels(key.id, add: add, remove: remove)
+        keep(key.account)
         if let i = lists[key.account]?.threads.firstIndex(where: { $0.id == key }) {
             lists[key.account]?.threads[i].setLabels(add: add, remove: remove)
-        }
-        for folder in Array(shelves.keys) where folder != shelf {
-            guard let i = shelves[folder]?[key.account]?.threads.firstIndex(where: { $0.id == key }) else { continue }
-            shelves[folder]?[key.account]?.threads[i].setLabels(add: add, remove: remove)
-            if let labels = shelves[folder]?[key.account]?.threads[i].labels, !folder.holds(labels) { shelves[folder]?[key.account]?.threads.remove(at: i) }
         }
     }
 
@@ -588,20 +792,28 @@ final class AppModel: ObservableObject {
         leave(jobs, openNext: front == nil)
         // 1 通だけの窓で片づけたら、その窓は閉じる。
         if let front, place != .inbox { windows[front]?.close() }
+        // 知らせと「元に戻す」は、Gmail の返事を待たずに出す。
+        let work = Task { try await carry(jobs) }
+        let undo = { [weak self] in
+            guard let self else { return }
+            self.lastUndo = nil
+            for job in jobs { self.apply(job.key, add: job.change.remove, remove: job.change.add) }
+            Set(jobs.map(\.key.account)).forEach(self.publish)
+            Task {
+                guard (try? await work.value) != nil else { return }
+                do { try await self.carry(jobs.map { ($0.key, $0.change.reversed) }) } catch { self.undone(jobs.map(\.key), "元に戻せませんでした", error) }
+            }
+            return
+        }
+        lastUndo = undo
+        let note = Toast(text: (jobs.count > 1 ? "\(jobs.count) 件を" : "") + place.done, button: "元に戻す", action: undo)
+        toast = note
         Task {
-            do {
-                try await carry(jobs)
-                let undo = { [weak self] in
-                    self?.lastUndo = nil
-                    Task {
-                        do { try await self?.carry(jobs.map { ($0.key, $0.change.reversed) }) } catch { self?.fail("元に戻せませんでした", error) }
-                        self?.refresh(quiet: true)
-                    }
-                    return
-                }
-                lastUndo = undo
-                toast = Toast(text: (jobs.count > 1 ? "\(jobs.count) 件を" : "") + place.done, button: "元に戻す", action: undo)
-            } catch { fail("移せませんでした", error); refresh(quiet: true) }
+            do { try await work.value } catch {
+                if toast?.id == note.id { toast = nil }
+                lastUndo = nil
+                undone(jobs.map(\.key), "移せませんでした", error)
+            }
         }
     }
 
@@ -614,7 +826,8 @@ final class AppModel: ObservableObject {
             if !add.isEmpty || !remove.isEmpty { try await api.modify(job.key.id, add: add, remove: remove) }
             if job.change.add.contains("TRASH") { try await api.trash(job.key.id) }
         }
-        Set(jobs.map(\.key.account)).forEach(refreshLabels)
+        let changed = jobs.reduce(into: Set<String>()) { $0.formUnion($1.change.add.union($1.change.remove)) }
+        recount(jobs.map(\.key), changed)
     }
 
     /// 今の場所からなくなるものを一覧から外し、開いていたメールなら次を開く。
@@ -637,7 +850,9 @@ final class AppModel: ObservableObject {
     func download(_ file: MailAttachment, account: String) {
         Task {
             do {
-                let data = try await gmail(account).attachment(message: file.messageID, id: file.attachmentID)
+                fetching.insert(file.id)
+                defer { fetching.remove(file.id) }
+                let data = try await attachment(file, account)
                 let url = try Self.write(data, as: file.name, in: FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0])
                 toast = Toast(text: "「\(url.lastPathComponent)」をダウンロードしました", button: "Finder で見る") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
             } catch { fail("ダウンロードできませんでした", error) }
@@ -646,12 +861,30 @@ final class AppModel: ObservableObject {
 
     func inlineImages(_ message: MailMessage, account: String) async -> [String: String] {
         var found: [String: String] = [:]
-        for image in message.inlineImages where message.html?.contains("cid:\(image.contentID)") == true {
-            if let data = try? await gmail(account).attachment(message: message.id, id: image.attachmentID) {
-                found[image.contentID] = "data:\(image.type);base64,\(data.base64EncodedString())"
-            }
-        }
+        let all = (try? await inOrder(Outgoing.quotedImages(message)) { image in (image, try? await self.picture(image, message, account)) }) ?? []
+        for case (let image, let data?) in all { found[image.contentID] = "data:\(image.type);base64,\(data.base64EncodedString())" }
         return found
+    }
+
+    /// 添付の中身。一度読んだものは、しばらく覚えておく。
+    func attachment(_ file: MailAttachment, _ account: String) async throws -> Data {
+        try await content("\(account)/\(file.id)", account, file.messageID, file.attachmentID) { m in m.attachments.first { $0.partID == file.partID }?.attachmentID }
+    }
+    func picture(_ image: InlineImage, _ message: MailMessage, _ account: String) async throws -> Data {
+        try await content("\(account)/\(message.id)/cid:\(image.contentID)", account, message.id, image.attachmentID) { m in m.inlineImages.first { $0.contentID == image.contentID }?.attachmentID }
+    }
+    private func content(_ name: String, _ account: String, _ message: String, _ id: String, _ again: (MailMessage) -> String?) async throws -> Data {
+        if let known = files.object(forKey: name as NSString) { return known as Data }
+        let api = try gmail(account)
+        let data: Data
+        do { data = try await api.attachment(message: message, id: id) } catch let e as GoogleError where e.kind != .network && e.kind != .signInAgain {
+            // 添付の番号は、取り寄せるたびに変わることがある。控えの番号が古ければ、読み直す。
+            guard let key = full.first(where: { $0.key.account == account && $0.value.messages.contains { $0.id == message } })?.key,
+                  let found = try await api.thread(key.id).messages.first(where: { $0.id == message }), let new = again(found), new != id else { throw e }
+            data = try await api.attachment(message: message, id: new)
+        }
+        files.setObject(data as NSData, forKey: name as NSString, cost: data.count)
+        return data
     }
 
     // MARK: 書く
@@ -665,24 +898,56 @@ final class AppModel: ObservableObject {
         outgoing[key] = Outgoing(account: account)
         sign(key)
         newKey = key
+        focusWriting(key)
     }
 
     func startReply(_ kind: Outgoing.Kind = .reply, to key: ThreadKey? = nil) {
         guard let thread = (key ?? current).flatMap({ full[$0] }), let message = thread.latest else { return }
         let key = thread.id
         guard sending[key] == nil else { toast = Toast(text: "前の返信を送っています。少し待ってください"); return }
-        if outgoing[key] == nil { outgoing[key] = Outgoing(kind, to: message, in: thread); sign(key) }
         composing.insert(key)
-        if kind == .forward { Task { await attachOriginals(message, key) } }
+        if let now = outgoing[key] {
+            if kind == .replyAll, now.kind == .reply { turnReply(key, .replyAll) }
+            if (kind == .forward) != (now.kind == .forward) { toast = Toast(text: "書きかけがあるので、続きを開きました") }
+        } else {
+            outgoing[key] = Outgoing(kind, to: message, in: thread)
+            sign(key)
+            attachOriginals(message, key, files: kind == .forward)
+        }
+        focusWriting(key)
     }
-    private func attachOriginals(_ message: MailMessage, _ key: ThreadKey) async {
-        do {
-            for file in message.attachments {
-                let data = try await gmail(key.account).attachment(message: file.messageID, id: file.attachmentID)
-                outgoing[key]?.files.append(OutgoingFile(name: file.name, type: file.type, data: data))
-            }
-            touch(key)
-        } catch { fail("元のメールの添付を付けられませんでした", error) }
+    /// 返信と全員に返信を切り替える。書いた文は残す。
+    func turnReply(_ key: ThreadKey, _ kind: Outgoing.Kind) {
+        guard let thread = full[key], let message = thread.latest else { return }
+        edit(key) { $0.turn(kind, to: message, in: thread) }
+    }
+    /// 「全員に返信」にすると増える相手の数。
+    func others(_ key: ThreadKey) -> Int {
+        guard let thread = full[key], let message = thread.latest else { return 0 }
+        return Outgoing.others(message, in: thread)
+    }
+    private func focusWriting(_ key: ThreadKey) { writeFocus = Focus(key: key, count: writeFocus.count + 1) }
+
+    /// 元のメールの本文の画像と、転送なら添付も付ける。終わるまで送れない。
+    private func attachOriginals(_ message: MailMessage, _ key: ThreadKey, files: Bool) {
+        let pictures = Outgoing.quotedImages(message)
+        guard !pictures.isEmpty || files && !message.attachments.isEmpty else { return }
+        attaching.insert(key)
+        Task {
+            defer { attaching.remove(key) }
+            do {
+                for image in pictures {
+                    let data = try await picture(image, message, key.account)
+                    outgoing[key]?.quoteImages[image.contentID] = DraftImage(type: image.type, data: data)
+                }
+                guard files else { return }
+                for file in message.attachments {
+                    let data = try await attachment(file, key.account)
+                    outgoing[key]?.files.append(OutgoingFile(name: file.name, type: file.type, data: data))
+                }
+                if outgoing[key] != nil { touch(key) }
+            } catch { fail("元のメールの添付を付けられませんでした", error) }
+        }
     }
 
     /// Gmail に保存してある下書きの続きを書く。
@@ -696,13 +961,16 @@ final class AppModel: ObservableObject {
                 }
                 var mail = Outgoing(resuming: message, in: thread)
                 for file in message.attachments {
-                    let data = try await gmail(thread.account).attachment(message: file.messageID, id: file.attachmentID)
+                    let data = try await attachment(file, thread.account)
                     mail.files.append(OutgoingFile(name: file.name, type: file.type, data: data))
                 }
                 let used = Set(mail.draft.styles.compactMap(\.image)), styles = mail.draft.styles
                 var images: [String: DraftImage] = [:]
                 for image in message.inlineImages where used.contains(image.contentID) {
-                    images[image.contentID] = DraftImage(type: image.type, data: try await gmail(thread.account).attachment(message: message.id, id: image.attachmentID))
+                    images[image.contentID] = DraftImage(type: image.type, data: try await picture(image, message, thread.account))
+                }
+                for image in message.inlineImages where mail.quoteHTML.contains("cid:\(image.contentID)") {
+                    mail.quoteImages[image.contentID] = DraftImage(type: image.type, data: try await picture(image, message, thread.account))
                 }
                 mail.draft.decorate(styles, images: images)
                 guard outgoing[thread.id] == nil else { composing.insert(thread.id); return }
@@ -710,6 +978,7 @@ final class AppModel: ObservableObject {
                 sign(thread.id)
                 draftIDs[thread.id] = id
                 composing.insert(thread.id)
+                focusWriting(thread.id)
             } catch { fail("下書きを開けませんでした", error) }
         }
     }
@@ -806,11 +1075,14 @@ final class AppModel: ObservableObject {
 
     /// 5 秒待ってから送る。その間は取り消せる。
     func send(_ key: ThreadKey) {
-        guard let mail = outgoing[key] else { return }
+        guard let mail = outgoing[key], !attaching.contains(key) else { return }
         if let problem = mail.problem { notice = Notice(title: "まだ送れません", detail: problem); return }
+        if mail.isBlank, mail.kind != .forward, !Ask.sure("本文が空です", "このまま送りますか？", button: "送信") { return }
         close(key)
         sending[key] = mail
-        toast = Toast(text: "送信します…", button: "取り消す") { [weak self] in
+        toast = nil
+        outbox = Toast(text: "送信します…", button: "取り消す") { [weak self] in
+            self?.outbox = nil
             guard let self, let timer = self.sendTimers.removeValue(forKey: key) else { return }
             timer.cancel()
             self.sending[key] = nil
@@ -824,7 +1096,8 @@ final class AppModel: ObservableObject {
 
     private func deliver(_ key: ThreadKey) async {
         guard sendTimers.removeValue(forKey: key) != nil, var mail = sending[key] else { return }
-        toast = Toast(text: "送信しています…")
+        outbox = Toast(text: "送信しています…")
+        defer { outbox = nil }
         await saveTasks[key]?.value
         if mail.signature.isEmpty { mail.signature = await signature(mail.account) }
         do {
@@ -841,12 +1114,10 @@ final class AppModel: ObservableObject {
             toast = Toast(text: "送信しました")
             for a in mail.recipients { contacts.add(a, date: Date(), sent: true, account: mail.account) }
             saveContacts()
-            if selectedID == key || windows[key] != nil { load(key) }
             refresh(quiet: true)
         } catch {
             sending[key] = nil
             bringBack(key, mail)
-            toast = nil
             let unsure = (error as? GoogleError)?.kind == .network
             notice = Notice(title: "送信できませんでした", detail: error.localizedDescription + (unsure ? "\n送り直す前に、「送信済み」に入っていないか確かめてください。" : ""))
         }
@@ -854,9 +1125,14 @@ final class AppModel: ObservableObject {
 
     /// 終了の前に、待っている送信と下書きの保存を済ませる。
     var hasUnfinished: Bool { !sending.isEmpty || !dirty.isEmpty }
-    func finish() async {
+    /// 済んだら true。残っているのにやめると、その文はなくなる。
+    func finish() async -> Bool {
         for (key, timer) in sendTimers { timer.cancel(); await deliver(key) }
         for key in dirty { await saveDraft(key).value }
+        return !hasUnfinished
+    }
+    static func leaveAnyway() -> Bool {
+        Ask.sure("保存できていないメールがあります", "このまま終わると、書いた文がなくなります。通信の状態を確かめてください。", button: "保存せずに終わる")
     }
 
     // MARK: Claude
@@ -865,6 +1141,13 @@ final class AppModel: ObservableObject {
 
     /// 拡張機能が最後に動いた日時。
     static var extensionSeen: Date? {
+        // 画面を描くたびに尋ねられるので、数秒は前の答えを使う。
+        if Date().timeIntervalSince(seen.at) < 3 { return seen.value }
+        seen = (Date(), readExtensionSeen())
+        return seen.value
+    }
+    private static var seen: (at: Date, value: Date?) = (.distantPast, nil)
+    private static func readExtensionSeen() -> Date? {
         let file = folderURL.appendingPathComponent("extension-seen").path
         return (try? FileManager.default.attributesOfItem(atPath: file))?[.modificationDate] as? Date
     }
@@ -907,7 +1190,7 @@ final class AppModel: ObservableObject {
             let inline = request.inlinePrompt(thread: thread, draft: draft, wish: wish)
             prompt = inline.text
             activity[key] = inline.truncated
-                ? "長いため、古い部分を省いて渡しました。Claude で Enter を押してください" : "Claude で Enter を押してください。返事は手で写します"
+                ? "長いため、古い部分を省いて渡しました。Claude で Enter を押してください" : "Claude で Enter を押してください。答えはコピーして返信欄に貼れます"
         } else {
             prompt = request.prompt(handoffID: handOff(key), wish: wish)
             activity[key] = "Claude で Enter を押してください"
@@ -966,8 +1249,13 @@ final class AppModel: ObservableObject {
         activity[key] = "下書きが入りました。確かめて送ってください"
     }
     private func prepare(_ key: ThreadKey) {
-        if outgoing[key] == nil, let thread = full[key], let message = thread.latest { outgoing[key] = Outgoing(.reply, to: message, in: thread); sign(key) }
+        if outgoing[key] == nil, let thread = full[key], let message = thread.latest {
+            outgoing[key] = Outgoing(.reply, to: message, in: thread)
+            sign(key)
+            attachOriginals(message, key, files: false)
+        }
         composing.insert(key)
+        focusWriting(key)
     }
 
     func installExtension() {

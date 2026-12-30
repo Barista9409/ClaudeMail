@@ -12,6 +12,11 @@ final class EditorHandle: ObservableObject {
     func toggleBold() { coordinator?.toggleBold() }
     func color(_ hex: String?) { coordinator?.apply { $0.color = hex } }
     func link() { coordinator?.link() }
+    func focus() {
+        guard let view = coordinator?.view else { return }
+        view.window?.makeFirstResponder(view)
+        view.setSelectedRange(NSRange(location: 0, length: 0))
+    }
     func pickImages() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.image]
@@ -55,7 +60,7 @@ struct DraftEditor: NSViewRepresentable {
         view.isAutomaticDashSubstitutionEnabled = false
         view.isAutomaticLinkDetectionEnabled = false
         view.linkTextAttributes = [.foregroundColor: NSColor(Theme.accent), .underlineStyle: NSUnderlineStyle.single.rawValue, .cursor: NSCursor.pointingHand]
-        view.setAccessibilityLabel("返信の本文")
+        view.setAccessibilityLabel("本文")
         view.delegate = context.coordinator
         storage.delegate = context.coordinator
         context.coordinator.view = view
@@ -335,6 +340,9 @@ private final class EditorView: NSTextView {
             return super.readSelection(from: board, type: type)
         }
     }
+
+    /// Esc で欄を抜け、キー操作に戻る。
+    override func cancelOperation(_ sender: Any?) { window?.makeFirstResponder(nil) }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if window?.firstResponder === self, event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command {

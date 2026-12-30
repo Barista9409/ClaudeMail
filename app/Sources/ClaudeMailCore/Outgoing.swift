@@ -12,6 +12,7 @@ public struct OutgoingFile: Equatable, Identifiable {
 public struct Outgoing: Equatable {
     public enum Kind { case new, reply, replyAll, forward }
     public var account: String
+    public private(set) var kind = Kind.new
     public var to = ""
     public var cc = ""
     public var bcc = ""
@@ -19,6 +20,10 @@ public struct Outgoing: Equatable {
     public var draft = Draft()
     public var files: [OutgoingFile] = []
     public var quote = ""
+    /// 元のメールの、見た目を保ったままの形。
+    public var quoteHTML = ""
+    /// 元のメールの本文に置かれた画像。
+    public var quoteImages: [String: DraftImage] = [:]
     public var includeQuote = true
     /// 送るときに付ける署名（HTML）。
     public var signature = ""
@@ -31,6 +36,7 @@ public struct Outgoing: Equatable {
 
     public init(_ kind: Kind, to message: MailMessage, in thread: MailThread) {
         account = thread.account
+        self.kind = kind
         let mine = message.from.email.lowercased() == account.lowercased()
         let sender = mine ? message.to : (message.replyTo.isEmpty ? message.from.full : message.replyTo)
         switch kind {
@@ -47,14 +53,36 @@ public struct Outgoing: Equatable {
         if kind == .forward {
             subject = Self.prefixed("Fwd", message.subject)
             quote = "---------- 転送メッセージ ----------\n差出人: \(message.from.full)\n日時: \(when)\n件名: \(message.subject)\n宛先: \(message.to)\n\n\(message.text)"
+            let head = quote.components(separatedBy: "\n\n")[0]
+            quoteHTML = "<div>\(RichText.html(head))</div><br>\(Self.inner(message))"
         } else {
             subject = Self.prefixed("Re", message.subject)
             quote = "\(when) \(message.from.full):\n" + message.text.components(separatedBy: "\n").map { $0.isEmpty ? ">" : "> \($0)" }.joined(separator: "\n")
+            quoteHTML = "<div>\(RichText.html("\(when) \(message.from.full):"))</div><blockquote style=\"margin:0 0 0 .8ex;border-left:1px solid #ccc;padding-left:1ex\">\(Self.inner(message))</blockquote>"
             threadID = thread.threadID
             inReplyTo = message.messageID
             references = [message.references, message.messageID].filter { !$0.isEmpty }.joined(separator: " ")
         }
     }
+
+    private static let mark = "<div class=\"gmail_quote\""
+    /// ほかのメールの中に入れられる形の本文。
+    private static func inner(_ message: MailMessage) -> String {
+        guard let html = message.html else { return RichText.html(message.text) }
+        return html.replacingOccurrences(of: #"(?is)<!--.*?-->|<script\b.*?</script>|<title\b.*?</title>|<!doctype[^>]*>|</?(html|head|body|meta|base|link)\b[^>]*>"#, with: "", options: .regularExpression)
+    }
+    /// 元のメールの本文に置かれた画像のうち、付けて送るもの。
+    public static func quotedImages(_ message: MailMessage) -> [InlineImage] {
+        message.inlineImages.filter { message.html?.contains("cid:\($0.contentID)") == true }
+    }
+
+    /// 書いた文と添付を残したまま、宛先の選び方を変える。
+    public mutating func turn(_ kind: Kind, to message: MailMessage, in thread: MailThread) {
+        let new = Outgoing(kind, to: message, in: thread)
+        (self.kind, to, cc) = (kind, new.to, new.cc)
+    }
+    /// 「全員に返信」にすると増える相手の数。
+    public static func others(_ message: MailMessage, in thread: MailThread) -> Int { MailAddress.parse(Outgoing(.replyAll, to: message, in: thread).cc).count }
 
     /// Gmail に保存してある下書きの続き。添付は呼び出し側で入れる。
     public init(resuming message: MailMessage, in thread: MailThread) {
@@ -64,21 +92,39 @@ public struct Outgoing: Equatable {
         bcc = message.bcc
         subject = message.subject
         if let html = message.html {
-            let (text, styles) = RichText.parse(html)
+            // 元のメールは、書いた文と分けて持つ。
+            let cut = html.range(of: Self.mark) ?? html.range(of: #"<div class="[^"]*gmail_quote"#, options: .regularExpression)
+            let (text, styles) = RichText.parse(cut.map { String(html[..<$0.lowerBound]) } ?? html)
+            if let cut {
+                let rest = html[cut.lowerBound...]
+                quoteHTML = rest.firstIndex(of: ">").map { String(rest[rest.index(after: $0)...]) } ?? ""
+                if quoteHTML.hasSuffix("</div>") { quoteHTML.removeLast(6) }
+                quote = HTMLText.plain(quoteHTML)
+            }
             draft = Draft(text: text, styles: styles)
             // Gmail の画面で書いた下書きには、もう署名が入っている。
             includeSignature = !html.contains("gmail_signature")
         } else { draft = Draft(text: message.text) }
         threadID = thread.messages.count > 1 ? thread.threadID : nil
+        kind = threadID != nil ? .reply : quote.isEmpty ? .new : .forward
         references = message.references
         inReplyTo = thread.latest?.messageID ?? ""
     }
 
-    public var isEmpty: Bool { draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && files.isEmpty }
+    /// 本文も添付もない。
+    public var isBlank: Bool { draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && files.isEmpty }
+    /// 残しておくものが何もない。新しいメールの宛先と件名、転送の元のメールは、残す。
+    public var isEmpty: Bool {
+        switch kind {
+        case .forward: false
+        case .new: isBlank && [to, cc, bcc, subject].allSatisfy { $0.trimmingCharacters(in: .whitespaces).isEmpty }
+        case .reply, .replyAll: isBlank
+        }
+    }
     public var recipients: [MailAddress] { [to, cc, bcc].flatMap(MailAddress.parse) }
 
     /// 添付と画像の大きさ。
-    public var weight: Int { files.reduce(0) { $0 + $1.data.count } + draft.images.values.reduce(0) { $0 + $1.data.count } }
+    public var weight: Int { files.reduce(0) { $0 + $1.data.count } + (Array(draft.images.values) + (includeQuote ? Array(quoteImages.values) : [])).reduce(0) { $0 + $1.data.count } }
 
     /// 送れない理由。なければ nil。
     public var problem: String? {
@@ -90,9 +136,10 @@ public struct Outgoing: Equatable {
 
     public func mime(senderName: String, final: Bool) -> Data {
         let sign = final && includeSignature ? signature : ""
-        let quoted = final && includeQuote ? quote : ""
+        // 下書きにも元のメールを入れておく。続きを別の端末で書いても、なくならない。
+        let quoted = includeQuote ? quote : ""
         let body = [draft.plain, HTMLText.plain(sign), quoted].filter { !$0.isEmpty }.joined(separator: "\n\n")
-        let rich = !draft.styles.isEmpty || sign.contains("<")
+        let rich = !draft.styles.isEmpty || sign.contains("<") || !quoted.isEmpty
         var head = ["From: \(MIME.addresses([MailAddress(name: senderName, email: account)]))"]
         for (name, value) in [("To", to), ("Cc", cc), ("Bcc", bcc)] {
             let list = MailAddress.parse(value)
@@ -106,9 +153,9 @@ public struct Outgoing: Equatable {
         if rich {
             var html = "<div>" + RichText.html(draft.text, draft.styles) + "</div>"
             if !sign.isEmpty { html += "<br>\r\n<div>\(sign.contains("<") ? sign : RichText.html(sign))</div>" }
-            if !quoted.isEmpty { html += "<br>\r\n<div>\(RichText.html(quoted))</div>" }
+            if !quoted.isEmpty { html += "\(Self.mark) style=\"margin-top:1.5em\">\(quoteHTML.isEmpty ? RichText.html(quoted) : quoteHTML)</div>" }
             text = MIME.multipart("alternative", [text, MIME.text("html", html)])
-            let images = draft.images.sorted { $0.key < $1.key }.map { id, image in
+            let images = draft.images.merging(quoted.isEmpty ? [:] : quoteImages) { a, _ in a }.sorted { $0.key < $1.key }.map { id, image in
                 "Content-Type: \(MIME.type(image.type))\r\nContent-ID: <\(id)>\r\nContent-Disposition: inline\r\nContent-Transfer-Encoding: base64\r\n\r\n\(MIME.base64(image.data))\r\n"
             }
             if !images.isEmpty { text = MIME.multipart("related", [text] + images) }

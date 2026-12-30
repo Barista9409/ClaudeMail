@@ -7,6 +7,8 @@ struct AddressInput: View {
     @EnvironmentObject var model: AppModel
     var title: String
     @Binding var text: String
+    /// 値が増えるたびに、この欄へ移る。
+    var focus = 0
     @State private var typing = false
     @State private var index = 0
 
@@ -14,7 +16,7 @@ struct AddressInput: View {
 
     var body: some View {
         let found = self.found
-        AddressField(title: title, text: Binding(get: { text }, set: { text = $0; typing = true; index = 0 })) { command in
+        AddressField(title: title, focus: focus, text: Binding(get: { text }, set: { text = $0; typing = true; index = 0 })) { command in
             guard !found.isEmpty else { return false }
             switch command {
             case #selector(NSResponder.moveDown(_:)): index = min(index + 1, found.count - 1)
@@ -58,6 +60,7 @@ struct AddressInput: View {
 
 private struct AddressField: NSViewRepresentable {
     var title: String
+    var focus: Int
     @Binding var text: String
     /// 矢印、Enter、Tab、Esc を先に受け取る。使ったら true。
     var command: (Selector) -> Bool
@@ -85,6 +88,10 @@ private struct AddressField: NSViewRepresentable {
 
     func updateNSView(_ field: NSTextField, context: Context) {
         context.coordinator.parent = self
+        if focus > context.coordinator.focused {
+            context.coordinator.focused = focus
+            DispatchQueue.main.async { field.window?.makeFirstResponder(field) }
+        }
         guard field.stringValue != text else { return }
         if let editor = field.currentEditor() as? NSTextView {
             guard !editor.hasMarkedText() else { return }
@@ -97,6 +104,7 @@ private struct AddressField: NSViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, NSTextFieldDelegate {
         var parent: AddressField
+        var focused = 0
         init(_ parent: AddressField) { self.parent = parent }
 
         func controlTextDidChange(_ note: Notification) {

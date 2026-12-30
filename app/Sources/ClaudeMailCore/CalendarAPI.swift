@@ -3,7 +3,7 @@ import Foundation
 import FoundationNetworking
 #endif
 
-public struct CalendarInfo: Identifiable, Equatable {
+public struct CalendarInfo: Identifiable, Equatable, Codable {
     public var id: String { "\(account)/\(calendarID)" }
     public var account: String
     public var calendarID: String
@@ -14,7 +14,7 @@ public struct CalendarInfo: Identifiable, Equatable {
     public var shownInGoogle: Bool
 }
 
-public struct CalendarEvent: Identifiable, Equatable {
+public struct CalendarEvent: Identifiable, Equatable, Codable {
     public var id: String { "\(calendar)/\(eventID)" }
     /// `CalendarInfo.id`
     public var calendar: String
@@ -122,6 +122,17 @@ public struct CalendarAPI: Sendable {
             page = reply.nextPageToken
         } while page != nil
         return found
+    }
+
+    /// `since` より後に、足す・直す・消すのどれかがあったか。予定そのものは読まない。
+    public func changed(_ calendar: CalendarInfo, since: Date) async throws -> Bool {
+        struct Reply: Decodable { struct Item: Decodable {}; var items: [Item]?; var nextPageToken: String? }
+        do {
+            let reply = try await session.json(Reply.self, url(events(calendar), [
+                ("updatedMin", Self.stamp(since)), ("showDeleted", "true"), ("maxResults", "1"), ("fields", "nextPageToken,items(id)"),
+            ]))
+            return reply.items?.isEmpty == false || reply.nextPageToken != nil
+        } catch let e as GoogleError where e.kind == .notFound { return true } // 間が空きすぎて、変化を答えてもらえない。
     }
 
     func event(_ e: EventDTO, _ calendar: CalendarInfo) -> CalendarEvent? {

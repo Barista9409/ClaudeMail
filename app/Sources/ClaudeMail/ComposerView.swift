@@ -12,6 +12,7 @@ struct Composer: View {
     @State private var showSubject = false
     @State private var wide = false
     @StateObject private var editor = EditorHandle()
+    @State private var addressFocus = 0
 
     private var mail: Outgoing { model.outgoing[key] ?? Outgoing(account: "") }
     private func field(_ path: WritableKeyPath<Outgoing, String>) -> Binding<String> {
@@ -41,6 +42,12 @@ struct Composer: View {
             line
             foot
         }
+        .task(id: model.writeFocus) {
+            guard model.writeFocus.key == key else { return }
+            // 部品が窓に載るのを待つ。
+            try? await Task.sleep(for: .milliseconds(80))
+            if mail.to.isEmpty { addressFocus += 1 } else { editor.focus() }
+        }
         .onGeometryChange(for: Bool.self) { $0.size.width >= 640 } action: { wide = $0 }
         .background(Color.white)
         .clipShape(RoundedRectangle(cornerRadius: 12))
@@ -54,7 +61,7 @@ struct Composer: View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Text(title).foregroundStyle(Theme.sub).frame(width: 34, alignment: .leading)
-                AddressInput(title: title, text: field(path)).zIndex(1)
+                AddressInput(title: title, text: field(path), focus: path == \.to ? addressFocus : 0).zIndex(1)
                 end()
             }
             .font(.system(size: 13)).padding(.horizontal, 16).frame(height: 36).zIndex(1)
@@ -80,8 +87,22 @@ struct Composer: View {
         addresses("宛先", \.to, order: 4) {
             if !subject { Button("件名") { showSubject = true }.buttonStyle(.plain).foregroundStyle(Theme.accent) }
             if !copies { Button("Cc / Bcc") { showCopies = true }.buttonStyle(.plain).foregroundStyle(Theme.accent) }
-            sender
+            if wide || isNew { sender } else { AccountDot(account: model.account(mail.account)).help("\(model.label(mail.account)) から") }
             if !isNew { IconButton(title: "返信欄をたたむ（文は残ります）", icon: "chevron.down") { model.composing.remove(key) } }
+        }
+        // 返す相手がほかにもいるときは、ここで切り替えられる。
+        let others = mail.kind == .reply || mail.kind == .replyAll ? model.others(key) : 0
+        if others > 0 {
+            HStack(spacing: 10) {
+                Picker("返す相手", selection: Binding(get: { mail.kind }, set: { model.turnReply(key, $0) })) {
+                    Text("差出人だけに返信").tag(Outgoing.Kind.reply)
+                    Text("全員に返信（ほか \(others) 人）").tag(Outgoing.Kind.replyAll)
+                }
+                .pickerStyle(.segmented).labelsHidden().fixedSize()
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 16).frame(height: 38)
+            line
         }
         if copies {
             addresses("Cc", \.cc, order: 3) { EmptyView() }
@@ -144,7 +165,7 @@ struct Composer: View {
                         Text("黄色は Claude が書いたまま")
                     }
                 }
-                if let saved = model.saved[key] { Text(saved) }
+                if model.attaching.contains(key) { Text("元のメールの添付を付けています…") } else if let saved = model.saved[key] { Text(saved) }
             }
             .font(.system(size: 12)).foregroundStyle(Theme.sub).lineLimit(2)
             Spacer(minLength: 0)
@@ -172,7 +193,7 @@ struct Composer: View {
             }
             Button { model.send(key) } label: { ActionLabel(title: "送信", icon: "paperplane", key: "⌘↩") }
                 .buttonStyle(ActionStyle(primary: true)).keyboardShortcut(.return, modifiers: .command)
-                .disabled(mail.isEmpty)
+                .disabled(mail.isEmpty || model.attaching.contains(key))
         }
         .padding(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 12))
     }

@@ -12,15 +12,18 @@ struct RootView: View {
     var body: some View {
         GeometryReader { geo in
             let width = geo.size.width
-            let side: CGFloat = width < 1080 ? 196 : width < 1600 ? 220 : 244
+            let open = model.sidebar || model.accounts.isEmpty
+            let side: CGFloat = !open ? 0 : width < 1080 ? 196 : width < 1600 ? 220 : 244
             let list = chosen > 0 ? min(max(chosen, 240), (width - side) * 0.5) : width < 1080 ? 262 : width < 1600 ? 320 : 400
             HStack(spacing: 0) {
-                Sidebar(calendar: model.calendar, updater: model.updater).frame(width: side)
+                if open { Sidebar(calendar: model.calendar, updater: model.updater).frame(width: side) }
                 if model.accounts.isEmpty {
                     Welcome()
-                } else if model.screen == .calendar {
-                    CalendarView(calendar: model.calendar)
                 } else {
+                    let away = model.screen == .calendar
+                    ZStack {
+                        // カレンダーを見ている間も残しておき、戻ったときに読んでいた所から続けられるようにする。
+                        HStack(spacing: 0) {
                     ThreadList().frame(width: list)
                     Rectangle().fill(Theme.line).frame(width: 1)
                         .overlay {
@@ -31,6 +34,10 @@ struct RootView: View {
                         }
                         .zIndex(1)
                     detail
+                        }
+                        .opacity(away ? 0 : 1).disabled(away).accessibilityHidden(away)
+                        if away { CalendarView(calendar: model.calendar).padding(.top, open ? 0 : 24).background(Color.white) }
+                    }
                 }
             }
         }
@@ -57,7 +64,11 @@ struct RootView: View {
             Reader(thread: thread).id(thread.id)
         } else {
             VStack {
-                if model.selectedID != nil { ProgressView() } else { Text("メールを選んでください").foregroundStyle(Theme.sub) }
+                if let key = model.selectedID, let why = model.unopened[key] {
+                    Text("メールを開けませんでした").font(.system(size: 15, weight: .bold))
+                    Text(why).font(.system(size: 13)).foregroundStyle(Theme.sub)
+                    Button("もう一度") { model.retry(key) }.buttonStyle(ActionStyle()).padding(.top, 8)
+                } else if model.selectedID != nil { ProgressView() } else { Text("メールを選んでください").foregroundStyle(Theme.sub) }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -83,23 +94,30 @@ struct Welcome: View {
 struct ToastView: View {
     @EnvironmentObject var model: AppModel
     var body: some View {
-        if let toast = model.toast {
+        VStack(spacing: 8) {
+            if let toast = model.outbox { bar(toast) { toast.action() } }
+            if let toast = model.toast {
+                bar(toast) { model.toast = nil; toast.action() }
+                    .task(id: toast.id) {
+                        try? await Task.sleep(for: .seconds(6))
+                        if !Task.isCancelled, model.toast?.id == toast.id { model.toast = nil }
+                    }
+            }
+        }
+        .padding(.bottom, 20)
+    }
+
+    private func bar(_ toast: AppModel.Toast, _ action: @escaping () -> Void) -> some View {
             HStack(spacing: 16) {
                 Text(toast.text).font(.system(size: 13)).lineLimit(1)
                 if let button = toast.button {
-                    Button(button) { model.toast = nil; toast.action() }
+                    Button(button, action: action)
                         .buttonStyle(.plain).font(.system(size: 13, weight: .bold)).foregroundStyle(Theme.marker)
                 }
             }
             .padding(.horizontal, 18).frame(height: 44)
             .foregroundStyle(Color.white)
             .background(Theme.ink, in: RoundedRectangle(cornerRadius: 10))
-            .padding(.bottom, 20)
-            .task(id: toast.id) {
-                try? await Task.sleep(for: .seconds(6))
-                if !Task.isCancelled, model.toast?.id == toast.id { model.toast = nil }
-            }
-        }
     }
 }
 
@@ -126,11 +144,14 @@ private struct Sidebar: View {
                 }
             }
             UpdateBanner(updater: updater)
+            HStack(spacing: 0) {
             SettingsLink {
                 Label("設定", systemImage: "slider.horizontal.3").font(.system(size: 13)).padding(.horizontal, 10)
                     .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            if !model.accounts.isEmpty { IconButton(title: "左の欄を隠す（⌃⌘S）", icon: "sidebar.left") { model.sidebar = false } }
+            }
         }
         .padding(EdgeInsets(top: 44, leading: 10, bottom: 14, trailing: 10))
         .frame(maxHeight: .infinity)
@@ -257,19 +278,22 @@ private struct ThreadList: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
+                if !model.sidebar { IconButton(title: "左の欄を出す（⌃⌘S）", icon: "sidebar.left") { model.sidebar = true } }
                 Text(model.searched.isEmpty ? model.folder.name : "「\(model.searched)」の検索結果").font(.system(size: 15, weight: .bold)).lineLimit(1)
                 Spacer()
                 if model.loading { ProgressView().controlSize(.small) }
                 if model.folder == .system("INBOX"), model.searched.isEmpty {
                     IconButton(title: model.grouped ? "分けずに新しい順で見る" : "要返信・要確認・お知らせ・配信に分ける", icon: model.grouped ? "list.bullet" : "rectangle.grid.1x2") { model.grouped.toggle() }
                 }
-                IconButton(title: "新しいメールを確かめる（⌘R）", icon: "arrow.clockwise") { model.refresh(quiet: false) }
+                IconButton(title: "新しいメールを確かめる（⌘R）", icon: "arrow.clockwise") { model.refresh(quiet: false, thorough: true) }
             }
-            .padding(EdgeInsets(top: 12, leading: 14, bottom: 4, trailing: 8))
+            .padding(EdgeInsets(top: model.sidebar ? 12 : 36, leading: 14, bottom: 4, trailing: 8))
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").foregroundStyle(Theme.sub)
                 TextField([.system("SPAM"), .system("TRASH")].contains(model.folder) ? "\(model.folder.name)を検索" : "すべてのメールを検索", text: $model.query)
-                    .textFieldStyle(.plain).font(.system(size: 13)).focused($searching).onSubmit { model.search() }
+                    .textFieldStyle(.plain).font(.system(size: 13)).focused($searching)
+                    .onSubmit { searching = false; model.search() }
+                    .onExitCommand { searching = false }
                 if !model.searched.isEmpty {
                     Button { model.query = ""; model.search() } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.sub) }
                         .buttonStyle(.plain).accessibilityLabel("検索をやめる").help("検索をやめる")
@@ -280,8 +304,13 @@ private struct ThreadList: View {
             .padding(EdgeInsets(top: 0, leading: 14, bottom: 8, trailing: 14))
             if model.accounts.count > 1 { chips }
             ForEach(model.shownAccounts.filter { model.errors[$0.email] != nil }) { a in
-                Text("\(a.label)：\(model.errors[a.email]?.message ?? "")").font(.system(size: 12)).padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading).background(Color(hex: 0xFBE9DC))
+                HStack(spacing: 8) {
+                    Text("\(a.label)：\(model.errors[a.email]?.message ?? "")").font(.system(size: 12)).frame(maxWidth: .infinity, alignment: .leading)
+                    if model.errors[a.email]?.kind == .signInAgain {
+                        Button("ログインし直す") { model.addAccount(hint: a.email) }.buttonStyle(ActionStyle(small: true)).disabled(model.signingIn)
+                    } else { Button("もう一度") { model.refresh(quiet: false) }.buttonStyle(ActionStyle(small: true)) }
+                }
+                .padding(10).background(Color(hex: 0xFBE9DC))
             }
             Rectangle().fill(Theme.line).frame(height: 1)
             let threads = model.allThreads
@@ -402,6 +431,7 @@ private struct ThreadRow: View {
             AccountDot(account: model.account(thread.account), size: 8).padding(.top, 5)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 5) {
+                    if thread.unread { Circle().fill(Theme.accent).frame(width: 7, height: 7).accessibilityLabel("未読") }
                     Text(thread.people(outgoing: model.folder.isOutgoing)).font(.system(size: 13, weight: thread.unread ? .bold : .regular))
                     Spacer(minLength: 4)
                     if thread.starred { Image(systemName: "star.fill").font(.system(size: 11)).foregroundStyle(Color(hex: 0xB98900)).accessibilityLabel("スター付き") }
@@ -490,9 +520,6 @@ private struct MoveItems: View {
         let labels = keys.reduce(into: Set<String>()) { $0.formUnion(model.thread($1)?.labels ?? []) }
         let accounts = Set(keys.map(\.account))
         if !keys.allSatisfy({ model.thread($0)?.labels.contains("INBOX") == true }) { Button("受信トレイ") { model.move(keys, to: .inbox) } }
-        if !labels.isDisjoint(with: ["INBOX", "TRASH", "SPAM"]) { Button("アーカイブ") { model.move(keys, to: .archive) } }
-        if model.scope != .system("SPAM") { Button("迷惑メール") { model.move(keys, to: .spam) } }
-        if model.scope != .system("TRASH") { Button("ゴミ箱") { model.move(keys, to: .trash) } }
         if accounts.count == 1, let account = accounts.first {
             Divider()
             ForEach((model.labels[account] ?? []).filter(\.isUser)) { l in
@@ -538,6 +565,7 @@ private struct ThreadMenu: View {
             }
         }
         if keys.count == 1, let latest = threads.first?.latest {
+            Button("予定を作る…") { model.makeEvent(keys[0]) }
             Button("この差出人を自動で振り分ける…") {
                 model.filterFrom = ThreadKey(account: keys[0].account, id: latest.from.email)
                 model.settingsTab = "automatic"
@@ -588,12 +616,19 @@ private struct BulkPanel: View {
 
 enum Dates {
     private static func text(_ date: Date, _ format: String) -> String {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "ja_JP")
-        f.calendar = Calendar(identifier: .gregorian)
-        f.dateFormat = format
+        // 作るのに時間がかかるので、書式ごとに 1 つを使い回す。
+        let f = made.object(forKey: format as NSString) ?? {
+            let f = DateFormatter()
+            f.locale = Locale(identifier: "ja_JP")
+            f.calendar = Calendar(identifier: .gregorian)
+            f.dateFormat = format
+            made.setObject(f, forKey: format as NSString)
+            return f
+        }()
+        f.timeZone = .current
         return f.string(from: date)
     }
+    private static let made = NSCache<NSString, DateFormatter>()
     static func short(_ d: Date) -> String {
         let c = Calendar(identifier: .gregorian)
         if c.isDateInToday(d) { return text(d, "H:mm") }
@@ -622,19 +657,19 @@ struct Reader: View {
                 toolbar
                 if composing, messages.isEmpty {
                     Composer(key: thread.id).frame(maxWidth: 960).padding(.top, 12)
-                } else if composing, geo.size.width >= 1000 {
-                    // 広い画面では、元のメールを読みながら書けるように横に並べる。
-                    HStack(spacing: 0) {
-                        mail
-                        Composer(key: thread.id).padding(.top, 16).frame(width: geo.size.width * 0.48)
-                    }
                 } else {
+                    // 広い画面では、元のメールを読みながら書けるように横に並べる。並べ方が変わっても、読んでいた所は動かさない。
+                    let side = composing && geo.size.width >= 1000
+                    let layout = side ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+                    layout {
                     mail
                     if composing {
-                        Composer(key: thread.id, editorHeight: max(130, geo.size.height * 0.28))
+                        Composer(key: thread.id, editorHeight: side ? nil : max(130, geo.size.height * 0.28))
+                            .padding(.top, side ? 16 : 0).frame(width: side ? geo.size.width * 0.48 : nil)
                     } else if thread.latest != nil {
                         ClaudeBar(key: thread.id).padding(14).background(Theme.ground, in: RoundedRectangle(cornerRadius: 12))
                             .padding(EdgeInsets(top: 4, leading: 20, bottom: 20, trailing: 20))
+                    }
                     }
                 }
             }
@@ -647,7 +682,7 @@ struct Reader: View {
                 Text(thread.subject).font(.system(size: 22, weight: .bold)).textSelection(.enabled)
                 ForEach(messages) { m in
                     let last = m.id == messages.last?.id
-                    MessageCard(thread: thread, message: m, open: last || opened.contains(m.id)) {
+                    MessageCard(thread: thread, message: m, open: last || opened.contains(m.id) != (model.fresh[thread.id]?.contains(m.id) == true)) {
                         if opened.remove(m.id) == nil { opened.insert(m.id) }
                     }
                 }
@@ -720,9 +755,13 @@ struct ClaudeBar: View {
         VStack(alignment: .leading, spacing: 8) {
             // ボタンは押すだけ、欄は書いて頼む。送る矢印は、書いたときだけ欄の中に出す。
             if !writing {
-                HStack(spacing: 6) {
-                    Text("Claude に頼む").font(.system(size: 13, weight: .semibold)).fixedSize().padding(.trailing, 4)
-                    ForEach(ClaudeRequest.buttons, id: \.self) { r in Button(r.title) { ask(r) }.buttonStyle(ActionStyle(small: true)) }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) { title.padding(.trailing, 4); requests }
+                    VStack(alignment: .leading, spacing: 6) { title; HStack(spacing: 6) { requests } }
+                    HStack(spacing: 6) {
+                        title
+                        Menu("選ぶ") { ForEach(ClaudeRequest.buttons, id: \.self) { r in Button(r.title) { ask(r) } } }.fixedSize()
+                    }
                 }
             }
             HStack(spacing: 8) {
@@ -749,6 +788,11 @@ struct ClaudeBar: View {
             status
         }
         .onChange(of: model.claudeFocus) { if model.claudeFocus.key == key { focused = true } }
+    }
+
+    private var title: some View { Text("Claude に頼む").font(.system(size: 13, weight: .semibold)).fixedSize() }
+    private var requests: some View {
+        ForEach(ClaudeRequest.buttons, id: \.self) { r in Button(r.title) { ask(r) }.buttonStyle(ActionStyle(small: true)).fixedSize() }
     }
 
     private static let fixes = ["短く", "丁寧に", "やわらかく", "誤字を直す"]
@@ -792,8 +836,14 @@ private struct MessageCard: View {
     @State private var images: [String: String] = [:]
 
     private var hasRemote: Bool {
-        message.html?.range(of: #"(src|background)\s*=\s*["']?\s*https?:|url\(\s*["']?https?:"#, options: [.regularExpression, .caseInsensitive]) != nil
+        // 本文全体を調べるので、一度調べたら覚えておく。
+        if let known = Self.remotes.object(forKey: message.id as NSString) { return known.boolValue }
+        let new = message.html?.range(of: #"(src|background)\s*=\s*["']?\s*https?:|url\(\s*["']?https?:"#, options: [.regularExpression, .caseInsensitive]) != nil
+        Self.remotes.setObject(NSNumber(value: new), forKey: message.id as NSString)
+        return new
     }
+    private static let remotes = NSCache<NSString, NSNumber>()
+    private static let texts = NSCache<NSString, NSAttributedString>()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -812,7 +862,10 @@ private struct MessageCard: View {
                 ForEach(message.attachments) { file in
                     HStack(spacing: 4) {
                         Button { Task { preview = await model.preview(file, account: thread.account) } } label: {
+                            HStack(spacing: 6) {
+                            if model.fetching.contains(file.id) { ProgressView().controlSize(.small) }
                             Label("\(file.name)（\(ByteCountFormatter.string(fromByteCount: Int64(file.size), countStyle: .file))）", systemImage: "paperclip")
+                            }
                         }
                         .buttonStyle(ActionStyle()).help("その場で見る")
                         IconButton(title: "「\(file.name)」をダウンロードする", icon: "arrow.down.to.line") { model.download(file, account: thread.account) }
@@ -840,7 +893,7 @@ private struct MessageCard: View {
             // 画像を許したら、表示の部品ごと作り直す。同じ部品に読み直させると、止める設定が残ることがある。
             HTMLView(html: html, images: images, allowRemote: remote).id(remote)
         } else {
-            Text(Self.linked(message.text)).font(.system(size: 15)).lineSpacing(7).textSelection(.enabled).tint(Theme.accent)
+            Text(Self.linked(message)).font(.system(size: 15)).lineSpacing(7).textSelection(.enabled).tint(Theme.accent)
                 .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -857,7 +910,7 @@ private struct MessageCard: View {
                     if !message.from.name.isEmpty, open { Text(message.from.email).font(.system(size: 12)).foregroundStyle(Theme.sub) }
                 }
                 Text(open ? "宛先：" + MailAddress.parse([message.to, message.cc].filter { !$0.isEmpty }.joined(separator: ", ")).map(\.display).joined(separator: "、")
-                     : message.text.replacingOccurrences(of: "\n", with: " ")).font(.system(size: 12)).foregroundStyle(Theme.sub)
+                     : String(message.text.prefix(200)).replacingOccurrences(of: "\n", with: " ")).font(.system(size: 12)).foregroundStyle(Theme.sub)
             }
             .lineLimit(1)
             Spacer(minLength: 4)
@@ -866,12 +919,15 @@ private struct MessageCard: View {
         .contentShape(Rectangle())
     }
 
-    private static func linked(_ text: String) -> AttributedString {
+    private static func linked(_ message: MailMessage) -> AttributedString {
+        let text = message.text
+        if let known = texts.object(forKey: message.id as NSString) { return AttributedString(known) }
         let s = NSMutableAttributedString(string: text)
         let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
         for hit in detector?.matches(in: text, range: NSRange(location: 0, length: s.length)) ?? [] {
             if let url = hit.url { s.addAttribute(.link, value: url, range: hit.range) }
         }
+        texts.setObject(s, forKey: message.id as NSString)
         return AttributedString(s)
     }
 }
@@ -913,6 +969,8 @@ private struct InviteCard: View {
                     Text(now == nil ? "返事は主催者に届きます" : "返事をしました。押すと変えられます").font(.system(size: 12)).foregroundStyle(Theme.sub)
                 }
                 .disabled(working)
+                Button("この日のカレンダーを見る") { model.calendar.open(invite.start, model.calendar.mode); model.showCalendar() }
+                    .buttonStyle(.plain).font(.system(size: 13)).foregroundStyle(Theme.accent)
             }
         }
         .padding(16).frame(maxWidth: .infinity, alignment: .leading)

@@ -28,12 +28,48 @@ public struct GmailAPI: Sendable {
         var label: MailLabel { MailLabel(id: id, name: name, isUser: type == "user", unread: threadsUnread ?? 0, total: threadsTotal ?? 0) }
     }
 
-    public func labels() async throws -> [MailLabel] {
+    /// `old` を渡すと、数が変わったかもしれない `changed` だけを数え直す。
+    public func labels(_ old: [MailLabel] = [], changed: Set<String> = []) async throws -> [MailLabel] {
         struct Reply: Decodable { var labels: [LabelDTO]? }
         let all = try await session.json(Reply.self, url("labels")).labels ?? []
-        let wanted = all.filter { $0.type == "user" || ["INBOX", "DRAFT", "SPAM"].contains($0.id) }
-        return try await inOrder(wanted) { try await session.json(LabelDTO.self, url("labels/\($0.id)")).label }
+        let wanted = all.filter { $0.type == "user" || Self.counted.contains($0.id) }
+        return try await inOrder(wanted) { item in
+            if var same = old.first(where: { $0.id == item.id }), !changed.contains(item.id) { same.name = item.name; return same }
+            return try await session.json(LabelDTO.self, url("labels/\(item.id)")).label
+        }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    private static let counted: Set = ["INBOX", "DRAFT", "SPAM"]
+
+    // MARK: 同期
+
+    /// いまのメールボックスの版。ここから先の変化を `changes` で受け取る。
+    public func version() async throws -> String {
+        struct Reply: Decodable { var historyId: String }
+        return try await session.json(Reply.self, url("profile")).historyId
+    }
+
+    /// `start` より後の変化。古すぎると `.notFound` になるので、読み直す。
+    public func changes(since start: String) async throws -> MailChanges {
+        struct Message: Decodable { var id: String; var threadId: String }
+        struct One: Decodable { var message: Message }
+        struct Labels: Decodable { var message: Message; var labelIds: [String]? }
+        struct Record: Decodable { var id: String; var messagesAdded: [One]?; var messagesDeleted: [One]?; var labelsAdded: [Labels]?; var labelsRemoved: [Labels]? }
+        struct Reply: Decodable { var history: [Record]?; var historyId: String?; var nextPageToken: String? }
+        var found = MailChanges(latest: start), page: String?
+        repeat {
+            let reply = try await session.json(Reply.self, url("history", [("startHistoryId", start), ("maxResults", "500")] + (page.map { [("pageToken", $0)] } ?? [])))
+            for r in reply.history ?? [] {
+                found.steps += (r.messagesAdded ?? []).map { (r.id, .arrived(thread: $0.message.threadId, message: $0.message.id)) }
+                found.steps += (r.labelsAdded ?? []).map { (r.id, .labels(thread: $0.message.threadId, message: $0.message.id, add: Set($0.labelIds ?? []), remove: [])) }
+                found.steps += (r.labelsRemoved ?? []).map { (r.id, .labels(thread: $0.message.threadId, message: $0.message.id, add: [], remove: Set($0.labelIds ?? []))) }
+                found.steps += (r.messagesDeleted ?? []).map { (r.id, .deleted(thread: $0.message.threadId, message: $0.message.id)) }
+            }
+            if let latest = reply.historyId { found.latest = latest }
+            page = reply.nextPageToken
+        } while page != nil
+        return found
     }
 
     // MARK: 一覧と本文
@@ -41,6 +77,7 @@ public struct GmailAPI: Sendable {
     public struct Page {
         public var threads: [MailThread]
         public var next: String?
+        public init(threads: [MailThread], next: String?) { (self.threads, self.next) = (threads, next) }
     }
 
     /// 前に読んだものと同じ版（historyId）なら、読み直さない。
@@ -62,11 +99,11 @@ public struct GmailAPI: Sendable {
             return try await summary(item.id, version: item.historyId)
         }
         // 検索はメール 1 通ごとに当たるので、やり取りの一部が受信トレイにあるものはここで外す。
-        return Page(threads: threads.compactMap { $0 }.filter { folder != .archive || folder.holds($0.labels) }, next: reply.nextPageToken)
+        return Page(threads: threads.compactMap { $0 }.filter { folder != .archive || folder.holds($0) }, next: reply.nextPageToken)
     }
 
     /// 一覧の 1 行分。見つからなければ nil。
-    func summary(_ id: String, version: String?) async throws -> MailThread? {
+    public func summary(_ id: String, version: String?) async throws -> MailThread? {
         if let known = await session.summary(id, version: version) { return known }
         do {
             let new = try await summary(id)

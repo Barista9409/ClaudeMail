@@ -39,7 +39,7 @@ struct CalendarView: View {
             Text(title).font(.system(size: 20, weight: .bold)).lineLimit(1)
             Spacer()
             if calendar.loading { ProgressView().controlSize(.small) }
-            IconButton(title: "予定を読み直す（⌘R）", icon: "arrow.clockwise") { calendar.reload() }
+            IconButton(title: "予定を読み直す（⌘R）", icon: "arrow.clockwise") { calendar.reload(thorough: true) }
             if alone {
                 Menu("カレンダー") {
                     ForEach(calendar.calendars) { c in

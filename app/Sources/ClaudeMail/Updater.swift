@@ -16,7 +16,7 @@ final class Updater: ObservableObject {
     var origin: String?
     var keychain = KeychainStore()
     /// 書きかけを保存する。
-    var prepare: () async -> Void = {}
+    var prepare: () async -> Bool = { true }
     /// 新しい版に渡すログイン情報。
     var vault: () -> Vault = { Vault() }
     private var timer: Timer?
@@ -91,7 +91,7 @@ final class Updater: ObservableObject {
               info?["CFBundleShortVersionString"] as? String == release.version
         else { throw GoogleError("ダウンロードした中身が、知らせのあった版と違います。") }
 
-        await prepare()
+        guard await prepare() else { throw GoogleError("更新をやめました。書きかけを保存してから、もう一度試してください。") }
         let old = work.appendingPathComponent("old.app")
         do {
             try files.moveItem(at: current, to: old)

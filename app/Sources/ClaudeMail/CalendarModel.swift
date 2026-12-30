@@ -51,6 +51,12 @@ final class CalendarModel: ObservableObject {
 
     var report: (String, Error) -> Void = { _, _ in }
     var say: (String, @escaping () -> Void) -> Void = { _, _ in }
+    var tell: (String) -> Void = { _ in }
+    var cache: MailCache?
+    /// アカウントごとの、この Mac に置いた控え。画面にはここから出す。
+    private var stores: [String: CalendarStore] = [:]
+    /// 起動してから、カレンダーの一覧を確かめたアカウント。
+    private var listed: Set<String> = []
     private var apis: [String: CalendarAPI] = [:]
     private var generation = 0
     let math: Calendar = {
@@ -62,7 +68,9 @@ final class CalendarModel: ObservableObject {
 
     func use(_ list: [CalendarAPI]) {
         apis = Dictionary(list.map { ($0.account, $0) }) { $1 }
-        calendars.removeAll { apis[$0.account] == nil }
+        stores = stores.filter { apis[$0.key] != nil }
+        listed.formIntersection(apis.keys)
+        for account in apis.keys where stores[account] == nil { stores[account] = cache?.calendar(account) ?? CalendarStore() }
         reload()
     }
 
@@ -117,14 +125,13 @@ final class CalendarModel: ObservableObject {
 
     // MARK: 読み書き
 
-    /// 読み込んである期間。
-    private var loaded: ClosedRange<Date>?
     private var waiting: Task<Void, Never>?
 
     /// 見える範囲が、読み込んだ範囲から出たときだけ読む。続けて送っている間は待つ。
     private func fill() {
         let days = days
-        if let loaded, loaded.contains(days[0]), loaded.contains(days[days.count - 1]) { return }
+        let ready = calendars.filter(isShown).allSatisfy { stores[$0.account]?.slots[$0.id]?.covers(days[0], plus(1, days[days.count - 1])) == true }
+        guard !ready else { return }
         waiting?.cancel()
         waiting = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(150))
@@ -132,36 +139,69 @@ final class CalendarModel: ObservableObject {
         }
     }
 
-    func reload() {
+    /// 控えにあるものを画面に写す。
+    private func show() {
+        let all = stores.sorted { $0.key < $1.key }.flatMap(\.value.calendars)
+        if calendars != all { calendars = all }
+        let now = all.filter(isShown).flatMap { stores[$0.account]?.slots[$0.id]?.events ?? [] }.sorted { ($0.start, $1.end) < ($1.start, $0.end) }
+        if events != now { events = now }
+    }
+
+    /// まず控えを出し、変わったカレンダーだけを読み直す。`relist` は予定を変えた後、`thorough` は人が「読み直す」を押したとき。
+    func reload(relist: Bool = false, thorough: Bool = false) {
         generation += 1
         let now = generation
-        guard !apis.isEmpty else { events = []; loading = false; return }
+        show()
+        guard !apis.isEmpty else { loading = false; return }
         let days = days
+        let seen = (days[0], plus(1, days[days.count - 1]))
         // 前後も読んでおき、送ったときにすぐ出す。
-        let (from, to) = (plus(-28, days[0]), plus(29, days[days.count - 1]))
+        let range = (plus(-28, seen.0), plus(28, seen.1))
         loading = true
         Task {
-            var found: [CalendarEvent] = [], failed: Error?
-            for api in apis.values.sorted(by: { $0.account < $1.account }) {
+            var failed: Error?
+            for (account, api) in apis.sorted(by: { $0.key < $1.key }) {
                 do {
-                    if !calendars.contains(where: { $0.account == api.account }) {
+                    if thorough || !listed.contains(account) {
                         let new = try await api.calendars()
-                        guard now == generation else { return }
-                        calendars += new
+                        guard stores[account] != nil else { continue }
+                        stores[account]?.calendars = new
+                        let ids = Set(new.map(\.id))
+                        stores[account]?.slots = stores[account]!.slots.filter { ids.contains($0.key) }
+                        listed.insert(account)
+                        show()
                     }
-                    let list = calendars.filter { $0.account == api.account && isShown($0) }
-                    try await withThrowingTaskGroup(of: [CalendarEvent].self) { group in
-                        for c in list { group.addTask { try await api.list(c, from: from, to: to) } }
-                        for try await some in group { found += some }
+                    let list = calendars.filter { $0.account == account && isShown($0) }
+                    try await withThrowingTaskGroup(of: (String, CalendarStore.Slot).self) { group in
+                        for c in list {
+                            let old = relist || thorough ? nil : stores[account]?.slots[c.id]
+                            group.addTask { (c.id, try await Self.renew(api, c, old, seen, range)) }
+                        }
+                        for try await (id, slot) in group { stores[account]?.slots[id] = slot }
                     }
                 } catch { failed = error }
             }
+            show()
+            for (account, store) in stores { Task.detached(priority: .utility) { [cache] in cache?.save(store, account) } }
             guard now == generation else { return }
-            events = found.sorted { ($0.start, $1.end) < ($1.start, $0.end) }
-            loaded = failed == nil ? from...plus(-1, to) : nil
             problem = failed.map { $0.localizedDescription }
             loading = false
         }
+    }
+
+    /// 前に読んだ後、変わっていなければそのまま使う。見える範囲が足りないときは、足りない分を足す。
+    private nonisolated static func renew(_ api: CalendarAPI, _ c: CalendarInfo, _ old: CalendarStore.Slot?, _ seen: (Date, Date), _ range: (Date, Date)) async throws -> CalendarStore.Slot {
+        let start = Date()
+        var (from, to) = range, rest: [CalendarEvent] = []
+        // 時計のずれを見込んで、少し前から尋ねる。
+        if var old, try await !api.changed(c, since: old.checked.addingTimeInterval(-300)) {
+            if old.covers(seen.0, seen.1) { old.checked = start; return old }
+            if old.from <= to, from <= old.to, max(to, old.to).timeIntervalSince(min(from, old.from)) < 400 * 86_400 {
+                rest = old.events.filter { !($0.end > range.0 && $0.start < range.1) }
+                (from, to) = (min(from, old.from), max(to, old.to))
+            }
+        }
+        return CalendarStore.Slot(from: from, to: to, checked: start, events: rest + (try await api.list(c, from: range.0, to: range.1)))
     }
 
     /// 新しい予定の中身。最後に使ったカレンダーを選んでおく。
@@ -184,6 +224,18 @@ final class CalendarModel: ObservableObject {
         let hour = min(math.component(.hour, from: now) + 1, 23)
         let start = math.date(bySettingHour: hour, minute: 0, second: 0, of: mode == .month && !math.isDate(day, equalTo: month, toGranularity: .month) ? month : day)!
         form = blank(start, start.addingTimeInterval(3600), allDay: false)
+    }
+
+    /// メールの内容から予定を作る。日時が読み取れなければ、次の 1 時間にする。
+    func draft(title: String, note: String, at found: MailDates.Found?) {
+        close()
+        let next = math.date(byAdding: .hour, value: 1, to: math.dateInterval(of: .hour, for: Date())!.start)!
+        let start = found?.date ?? next, allDay = found.map { !$0.hasTime } ?? false
+        day = start
+        guard var new = blank(start, allDay ? start : start.addingTimeInterval(3600), allDay: allDay) else { return }
+        new.title = title
+        new.note = note
+        form = new
     }
 
     func edit(_ e: CalendarEvent) {
@@ -265,7 +317,7 @@ final class CalendarModel: ObservableObject {
         e.start = f.allDay ? math.startOfDay(for: f.start) : f.start
         e.end = f.allDay ? plus(1, math.startOfDay(for: f.end)) : f.end
         let changed = ruleChanged(f)
-        run("予定を保存できませんでした") { [self] in
+        run("予定を保存できませんでした", done: "「\(e.title)」を保存しました") { [self] in
             guard let old = f.old, let from = calendar(old.calendar) else {
                 try await api.create(e, rule: f.rule, in: c)
                 UserDefaults.standard.set(c.id, forKey: "lastCalendar")
@@ -295,10 +347,10 @@ final class CalendarModel: ObservableObject {
     func delete(_ e: CalendarEvent, scope: SeriesScope, notify: Bool) {
         guard let c = calendar(e.calendar), let api = apis[c.account] else { return }
         close()
-        run("予定を削除できませんでした") { try await api.delete(e, scope: scope, notify: notify, in: c) }
+        run("予定を削除できませんでした", done: "「\(e.title)」を削除しました") { try await api.delete(e, scope: scope, notify: notify, in: c) }
     }
 
-    private func run(_ failure: String, _ work: @escaping () async throws -> Void) {
+    private func run(_ failure: String, done: String? = nil, _ work: @escaping () async throws -> Void) {
         busy = true
         Task {
             defer { busy = false }
@@ -306,11 +358,12 @@ final class CalendarModel: ObservableObject {
                 try await work()
                 form = nil
                 quick = nil
-                reload()
+                if let done { tell(done) }
+                reload(relist: true)
             } catch {
                 problem = nil
                 formError = error.localizedDescription
-                if form == nil, quick == nil { report(failure, error); reload() }
+                if form == nil, quick == nil { report(failure, error); reload(relist: true) }
             }
         }
     }

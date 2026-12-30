@@ -29,7 +29,6 @@ extension AppModel {
         scanned.remove(email)
         senders[email] = nil
         signatures[email] = nil
-        unreadSeen[email] = nil
         settingsAccounts.remove(email)
         driveAccounts.remove(email)
     }
@@ -37,6 +36,7 @@ extension AppModel {
     // MARK: 宛先の候補
 
     func saveContacts() {
+        known = [:]
         guard !SelfTest.isOn, let data = try? JSONEncoder().encode(contacts) else { return }
         try? data.write(to: Self.contactsFile, options: .atomic)
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: Self.contactsFile.path)
@@ -77,15 +77,13 @@ extension AppModel {
 
     // MARK: 新着
 
-    func checkNew(_ email: String) async {
+    /// 同期で新しく読んだもののうち、いま届いた未読を知らせる。
+    func tellNew(_ email: String, _ threads: [MailThread]) {
         guard notifies else { return }
-        if !SelfTest.isOn { Notifier.shared.ask() }
-        guard let (now, changed) = try? await gmail(email).unread(known: unreadSeen[email] ?? [:]) else { return }
-        unreadSeen[email] = now
         let ads: Set = ["CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL"]
         // 前からある未読が繰り上がっただけのものは、知らせない。
-        let new = changed.filter { t in
-            guard let m = t.latest, noticed.insert(m.id).inserted, m.date > started.addingTimeInterval(-60) else { return false }
+        let new = threads.filter { t in
+            guard let m = t.latest, m.labels.isSuperset(of: ["INBOX", "UNREAD"]), noticed.insert(m.id).inserted, m.date > started.addingTimeInterval(-60) else { return false }
             return m.from.email.lowercased() != email.lowercased() && (notifiesAds || t.labels.isDisjoint(with: ads))
         }
         guard !new.isEmpty else { return }
@@ -100,10 +98,10 @@ extension AppModel {
 
     func invite(_ message: MailMessage) -> Invite? { message.invite ?? fetchedInvites[message.id] }
     func loadInvite(_ message: MailMessage, account: String) async {
-        if let file = message.inviteFile, fetchedInvites[message.id] == nil, let data = try? await gmail(account).attachment(message: file.messageID, id: file.attachmentID) {
+        if let file = message.inviteFile, fetchedInvites[message.id] == nil, let data = try? await attachment(file, account) {
             fetchedInvites[message.id] = Invite(ics: String(decoding: data, as: UTF8.self))
         }
-        if let invite = invite(message), !invite.cancelled, let answer = try? await calendarAPI(account).answer(to: invite.uid) { answers["\(account)/\(invite.uid)"] = answer }
+        if let invite = invite(message), !invite.cancelled, asked.insert("\(account)/\(invite.uid)").inserted, let answer = try? await calendarAPI(account).answer(to: invite.uid) { answers["\(account)/\(invite.uid)"] = answer }
     }
     func answer(_ answer: Invite.Answer, _ invite: Invite, account: String) async {
         do {
@@ -112,8 +110,19 @@ extension AppModel {
             for thread in full.values where thread.account == account && thread.latest.flatMap({ self.invite($0) })?.uid == invite.uid { groups.read(thread, invite: false) }
             saveGroups()
             toast = Toast(text: "「\(answer.name)」と返事をしました")
-            calendar.reload()
+            calendar.reload(relist: true)
         } catch { fail("返事ができませんでした", error) }
+    }
+
+    /// メールの件名と日時を入れて、予定の入力画面を開く。
+    func makeEvent(_ key: ThreadKey) {
+        Task {
+            guard let thread = try? await body(key), let latest = thread.latest else { return }
+            let found = MailDates.first(in: latest.subject + "\n" + latest.text, sent: latest.date)
+            let title = thread.subject.replacingOccurrences(of: #"^((re|fwd?)\s*:\s*)+"#, with: "", options: [.regularExpression, .caseInsensitive])
+            showCalendar()
+            calendar.draft(title: title, note: "\(latest.from.full) からのメール（\(Dates.day(latest.date))）", at: found)
+        }
     }
 
     // MARK: ラベル
@@ -197,7 +206,9 @@ extension AppModel {
 
     func preview(_ file: MailAttachment, account: String) async -> URL? {
         do {
-            let data = try await gmail(account).attachment(message: file.messageID, id: file.attachmentID)
+            busy(file.id, true)
+            defer { busy(file.id, false) }
+            let data = try await attachment(file, account)
             let folder = Self.previewFolder.appendingPathComponent(UUID().uuidString)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             return try Self.write(data, as: file.name, in: folder)

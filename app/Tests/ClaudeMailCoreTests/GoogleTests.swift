@@ -133,10 +133,6 @@ final class GoogleTests: XCTestCase {
         let again = try await gmail.sentRecipients(skipping: book.scanned)
         XCTAssertTrue(again.isEmpty)
 
-        let (now, new) = try await gmail.unread(known: [:])
-        XCTAssertEqual(new.map(\.threadID), ["wallpaper"])
-        let next = try await gmail.unread(known: now)
-        XCTAssertTrue(next.new.isEmpty)
         let news = try await gmail.thread("news")
         XCTAssertEqual(news.messages[0].unsubscribe, .mail(to: "stop@example.org", subject: "stop"))
     }
@@ -301,6 +297,123 @@ final class GoogleTests: XCTestCase {
     }
 
     /// 同じ版のやり取りは読み直さず、1 分あたりの上限を超える前に待つ。
+    private func calls() async throws -> [String] {
+        let (data, _) = try await URLSession.shared.data(from: base.appendingPathComponent("debug/calls"))
+        return try JSONDecoder().decode([String].self, from: data)
+    }
+
+    /// 控えを持ち、変わった分だけをやり取りする。
+    func testSync() async throws {
+        let gmail = GmailAPI(session: try await signIn(), account: "hana@example.com")
+        let inbox = Folder.system("INBOX"), star = Folder.system("STARRED")
+        var store = MailStore()
+        XCTAssertTrue(store.needsList(inbox))
+        store.history = try await gmail.version()
+        store.setTop(inbox, try await gmail.list(inbox, query: "", page: nil))
+        store.setTop(star, try await gmail.list(star, query: "", page: nil))
+        store.setTop(.archive, try await gmail.list(.archive, query: "", page: nil))
+        store.labels = try await gmail.labels()
+        XCTAssertEqual(store.list(inbox)?.threads.map(\.threadID), ["wallpaper", "news", "trip"])
+
+        func sync() async throws -> [String] {
+            let changes = try await gmail.changes(since: store.history!)
+            let wanted = store.apply(changes)
+            for id in wanted { if let t = try await gmail.summary(id, version: nil) { store.put(t) } else { store.drop(id) } }
+            store.history = changes.latest
+            return wanted
+        }
+        _ = try await calls()
+        let quiet = try await sync()
+        XCTAssertEqual(quiet, [])
+        let once = try await calls()
+        XCTAssertEqual(once, ["GET history"], "変わっていなければ 1 回だけ尋ねる")
+
+        // ほかの画面で片づけ、スターを付け、新着が届く。
+        try await gmail.modify("wallpaper", add: ["STARRED"], remove: ["UNREAD"])
+        try await gmail.modify("trip", remove: ["INBOX"])
+        _ = try await URLSession.shared.data(from: base.appendingPathComponent("debug/arrive"))
+        _ = try await calls()
+        let wanted = try await sync()
+        XCTAssertEqual(wanted, ["arrived"], "読むのは、新しく届いたものだけ")
+        let used = try await calls()
+        XCTAssertEqual(used.filter { $0.hasPrefix("GET threads") }, ["GET threads/arrived"])
+        XCTAssertEqual(store.list(inbox)?.threads.map(\.threadID), ["arrived", "wallpaper", "news"])
+        XCTAssertEqual(store.list(star)?.threads.map(\.threadID), ["wallpaper", "news"])
+        XCTAssertEqual(store.list(.archive)?.threads.map(\.threadID), ["trip", "insurance"])
+        XCTAssertFalse(store.threads["wallpaper"]!.unread)
+
+        // 数え直すのは、変わったラベルだけ。
+        _ = try await gmail.labels(store.labels, changed: ["INBOX"])
+        let counted = try await calls()
+        XCTAssertEqual(counted.sorted(), ["GET labels", "GET labels/INBOX"])
+
+        // しまって、開き直す。
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let cache = MailCache(folder)
+        cache.save(store, "hana@example.com")
+        let back = try XCTUnwrap(cache.mail("Hana@example.com"))
+        XCTAssertEqual(back.list(inbox)?.threads, store.list(inbox)?.threads)
+        XCTAssertEqual(back.history, store.history)
+        let body = try await gmail.thread("news")
+        cache.save(body: body)
+        let read = try XCTUnwrap(cache.body(body.id))
+        XCTAssertEqual(read, body)
+        XCTAssertEqual(read.refreshed(by: store.threads["news"]!)?.messages[0].html, body.messages[0].html)
+        XCTAssertNil(read.refreshed(by: store.threads["wallpaper"]!))
+        cache.tidy("hana@example.com", keep: 0)
+        XCTAssertNil(cache.body(body.id))
+        cache.remove("hana@example.com")
+        XCTAssertNil(cache.mail("hana@example.com"))
+
+        do { _ = try await gmail.changes(since: "1"); XCTFail() } catch { XCTAssertEqual((error as? GoogleError)?.kind, .notFound) }
+    }
+
+    /// 通信なしで決まる、控えの細かい決まり。
+    func testStoreRules() throws {
+        func thread(_ id: String, _ day: Int, _ labels: [Set<String>], version: String = "1") -> MailThread {
+            let messages = labels.enumerated().map { i, l in
+                ThreadDTO.Message(id: "\(id)\(i)", labelIds: Array(l), snippet: nil, internalDate: String(day * 86_400_000), payload: nil).mail
+            }
+            return MailThread(account: "a", threadID: id, historyID: version, snippet: "", messages: messages)
+        }
+        let inbox = Folder.system("INBOX")
+        var s = MailStore()
+        s.setTop(inbox, .init(threads: [thread("a", 9, [["INBOX"]]), thread("b", 8, [["INBOX"]])], next: "p2"))
+        s.append(inbox, .init(threads: [thread("c", 5, [["INBOX"]])], next: "p3"))
+        // 読んである範囲より古いものは、間を飛ばして出さない。
+        s.put(thread("old", 1, [["INBOX"]]))
+        XCTAssertEqual(s.list(inbox)?.threads.map(\.threadID), ["a", "b", "c"])
+        // 1 通だけゴミ箱に入れても、やり取りは残る。
+        s.put(thread("d", 10, [["INBOX"], ["TRASH"]]))
+        XCTAssertEqual(s.list(inbox)?.threads.first?.threadID, "d")
+        // 先頭を読み直しても、続きは残り、消えたものは消える。
+        s.setTop(inbox, .init(threads: [thread("d", 10, [["INBOX"]]), thread("b", 8, [["INBOX"]])], next: "x"))
+        XCTAssertEqual(s.list(inbox)?.threads.map(\.threadID), ["d", "b", "c"])
+        XCTAssertEqual(s.token(inbox), "p3")
+        // 片づけて、元に戻す。
+        s.setLabels("b", add: [], remove: ["INBOX"])
+        XCTAssertEqual(s.list(inbox)?.threads.map(\.threadID), ["d", "c"])
+        s.setLabels("b", add: ["INBOX"], remove: [])
+        XCTAssertEqual(s.list(inbox)?.threads.map(\.threadID), ["d", "b", "c"])
+        XCTAssertFalse(s.needsList(inbox))
+        s.distrust()
+        XCTAssertTrue(s.needsList(inbox))
+        XCTAssertEqual(s.threads["b"]?.historyID, "")
+        XCTAssertEqual(s.list(inbox)?.threads.count, 3, "読み直すまでは出しておく")
+    }
+
+    func testCalendarChanged() async throws {
+        let api = CalendarAPI(session: try await signIn(), account: "hana@example.com")
+        let mine = try await api.calendars()[0]
+        let start = Date()
+        let before = try await api.changed(mine, since: start.addingTimeInterval(-1))
+        XCTAssertFalse(before)
+        try await api.create(CalendarEvent(calendar: mine.id, eventID: "", title: "散歩", start: start, end: start.addingTimeInterval(3600), allDay: false), rule: nil, in: mine)
+        let after = try await api.changed(mine, since: start.addingTimeInterval(-1))
+        XCTAssertTrue(after)
+    }
+
     func testQuota() async throws {
         final class Log: @unchecked Sendable {
             private let lock = NSLock()

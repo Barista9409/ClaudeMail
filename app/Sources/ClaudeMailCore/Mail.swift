@@ -1,6 +1,6 @@
 import Foundation
 
-public struct MailAttachment: Identifiable, Equatable {
+public struct MailAttachment: Identifiable, Equatable, Codable {
     public var id: String { "\(messageID)/\(partID)" }
     public var messageID: String
     public var partID: String
@@ -11,13 +11,13 @@ public struct MailAttachment: Identifiable, Equatable {
 }
 
 /// 本文の中に置かれた画像。
-public struct InlineImage: Equatable {
+public struct InlineImage: Equatable, Codable {
     public var contentID: String
     public var attachmentID: String
     public var type: String
 }
 
-public struct MailMessage: Identifiable, Equatable {
+public struct MailMessage: Identifiable, Equatable, Codable {
     public var id: String
     public var from: MailAddress
     public var to: String
@@ -52,7 +52,7 @@ public struct ThreadKey: Hashable, Codable, Sendable {
     public init(account: String, id: String) { self.account = account; self.id = id }
 }
 
-public struct MailThread: Identifiable, Equatable {
+public struct MailThread: Identifiable, Equatable, Codable {
     public var id: ThreadKey { ThreadKey(account: account, id: threadID) }
     public var account: String
     public var threadID: String
@@ -100,7 +100,7 @@ public struct MailThread: Identifiable, Equatable {
 }
 
 /// 左側に並ぶ場所。
-public enum Folder: Hashable {
+public enum Folder: Hashable, Codable {
     case system(String)
     case all
     /// 受信トレイにない、受け取ったメール。Gmail に「アーカイブ」というラベルはない。
@@ -131,7 +131,7 @@ public enum Folder: Hashable {
     public var isOutgoing: Bool { self == .system("SENT") || self == .system("DRAFT") }
 }
 
-public struct MailLabel: Equatable, Identifiable {
+public struct MailLabel: Equatable, Identifiable, Codable {
     public var id: String
     public var name: String
     public var isUser: Bool

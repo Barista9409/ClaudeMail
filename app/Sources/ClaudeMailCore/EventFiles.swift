@@ -1,7 +1,7 @@
 import Foundation
 
 /// 予定に付いたファイル。
-public struct EventFile: Identifiable, Equatable, Hashable, Sendable {
+public struct EventFile: Identifiable, Equatable, Hashable, Sendable, Codable {
     public var id: String { url }
     public var title: String
     public var url: String

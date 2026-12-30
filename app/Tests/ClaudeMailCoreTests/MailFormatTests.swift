@@ -29,6 +29,61 @@ final class MailFormatTests: XCTestCase {
         XCTAssertNotNil(f.problem)
     }
 
+    /// 下書きに元のメールを入れて保存し、開き直しても、書いた文と混ざらず、なくならない。
+    func testQuoteSurvivesDraft() throws {
+        var t = sample("一\n\n二")
+        t.messages[0].html = "<html><head><title>x</title><style>p{color:red}</style></head><body><table><tr><td>表<img src='cid:a@b'></td></tr></table></body></html>"
+        t.messages[0].inlineImages = [InlineImage(contentID: "a@b", attachmentID: "z", type: "image/png")]
+        var f = Outgoing(.forward, to: t.messages[0], in: t)
+        XCTAssertTrue(f.isBlank)
+        XCTAssertFalse(f.isEmpty, "本文を書かなくても転送できる")
+        f.to = "b@example.com"
+        f.draft = Draft(text: "ご確認ください。")
+        f.quoteImages = ["a@b": DraftImage(type: "image/png", data: Data([1, 2, 3]))]
+        let mime = String(decoding: f.mime(senderName: "", final: false), as: UTF8.self)
+        XCTAssertTrue(mime.contains("Content-ID: <a@b>"))
+        let part = try XCTUnwrap(mime.components(separatedBy: "Content-Type: text/html").last?.components(separatedBy: "\r\n\r\n")[1].components(separatedBy: "\r\n--").first)
+        let html = String(decoding: try XCTUnwrap(Data(base64Encoded: part, options: .ignoreUnknownCharacters)), as: UTF8.self)
+        XCTAssertTrue(html.contains("<table>") && html.contains("<style>") && !html.contains("<body>") && !html.contains("<title>"))
+        var saved = t.messages[0]
+        (saved.id, saved.html, saved.to, saved.labels) = ("d", html, "b@example.com", ["DRAFT"])
+        let back = Outgoing(resuming: saved, in: MailThread(account: "me@example.com", threadID: "n", historyID: "1", snippet: "", messages: [saved]))
+        XCTAssertEqual(back.draft.text, "ご確認ください。")
+        XCTAssertEqual(back.quoteHTML, f.quoteHTML)
+        XCTAssertEqual(back.kind, .forward)
+        XCTAssertTrue(back.quote.contains("転送メッセージ"))
+        // 返信から全員に返信へ。文は残る。
+        var r = Outgoing(.reply, to: t.messages[0], in: t)
+        r.draft = Draft(text: "はい")
+        XCTAssertEqual(Outgoing.others(t.messages[0], in: t), 1)
+        r.turn(.replyAll, to: t.messages[0], in: t)
+        XCTAssertEqual(r.cc, "\"田中, 花\" <b@example.com>")
+        XCTAssertEqual(r.draft.text, "はい")
+        var n = Outgoing(account: "me@example.com")
+        XCTAssertTrue(n.isEmpty)
+        n.to = "b@example.com"
+        XCTAssertFalse(n.isEmpty, "宛先だけでも残す")
+    }
+
+    func testDatesInMail() {
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = TimeZone(identifier: "Asia/Tokyo")!
+        let sent = c.date(from: DateComponents(year: 2026, month: 12, day: 28, hour: 9))!
+        func found(_ text: String) -> String? {
+            MailDates.first(in: text, sent: sent, calendar: c).map { f in
+                let p = c.dateComponents([.year, .month, .day, .hour, .minute], from: f.date)
+                return "\(p.year!)-\(p.month!)-\(p.day!)" + (f.hasTime ? " \(p.hour!):\(p.minute!)" : "")
+            }
+        }
+        XCTAssertEqual(found("日程は、1月15日（金）か1月22日です"), "2027-1-15")
+        XCTAssertEqual(found("１月７日（木）の午後２時半から"), "2027-1-7 14:30")
+        XCTAssertEqual(found("12/29(火) 10:30 開始"), "2026-12-29 10:30")
+        XCTAssertEqual(found("2027年3月1日 13時"), "2027-3-1 13:0")
+        XCTAssertEqual(found("2027/3/1 9:05"), "2027-3-1 9:5")
+        XCTAssertNil(found("138,000 円、13/40\n> 1月2日"))
+        XCTAssertEqual(found("2月30日ではなく3月2日"), "2027-3-2")
+    }
+
     func testUnsubscribeAndAllDayInvite() {
         XCTAssertEqual(Unsubscribe(header: "<https://a.example/u?x=1>, <mailto:u@a.example>", post: "List-Unsubscribe=One-Click"), .oneClick(URL(string: "https://a.example/u?x=1")!))
         XCTAssertEqual(Unsubscribe(header: "<https://a.example/u>", post: ""), .page(URL(string: "https://a.example/u")!))
@@ -68,7 +123,9 @@ final class MailFormatTests: XCTestCase {
         assert m['From'].addresses[0].display_name == 'はな'
         assert m['Subject'] == '年明けの打ち合わせについて、日程と場所と議題のご相談です（長い件名😀） Bcc: evil@example.com', m['Subject']
         assert m['Bcc'] is None
-        assert m.get_body().get_content().replace('\\r\\n','\\n').strip() == '本文です。\\n二行目😀\\n\\n> 引用', m.get_body().get_content()
+        plain = m.get_body(('plain',)).get_content().replace('\\r\\n','\\n').strip()
+        assert plain == '本文です。\\n二行目😀\\n\\n> 引用', plain
+        assert '引用' in m.get_body(('html',)).get_content()
         a = list(m.iter_attachments())
         assert len(a) == 1 and a[0].get_filename() == '見積書 (1).pdf', a[0].get_filename()
         assert a[0].get_content() == bytes(i % 256 for i in range(300))

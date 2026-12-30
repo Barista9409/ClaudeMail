@@ -33,6 +33,8 @@ public actor GoogleSession {
         let parts = path.split(separator: "/")
         let light = url.query?.contains("format=metadata") == true
         switch (method, parts.first, parts.count) {
+        case (_, "history", _): return 2
+        case ("GET", "labels", _), (_, "profile", _): return 1
         case (_, "threads", 1): return 10
         case ("GET", "threads", _): return light ? 40 : 120
         case (_, "threads", _): return parts.last == "trash" ? 20 : 10

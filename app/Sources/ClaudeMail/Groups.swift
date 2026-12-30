@@ -8,7 +8,13 @@ extension AppModel {
     /// 今の一覧を分けて見せているか。検索の結果や、ほかのフォルダーは分けない。
     var grouping: Bool { grouped && folder == .system("INBOX") && searched.isEmpty }
 
-    func group(_ thread: MailThread) -> MailGroup { groups.group(thread, known: contacts.hasWritten) }
+    func group(_ thread: MailThread) -> MailGroup {
+        let version = "\(thread.historyID)/\(thread.messages.count)"
+        if let same = known[thread.id], same.version == version { return same.group }
+        let new = groups.group(thread, known: contacts.hasWritten)
+        known[thread.id] = (version, new)
+        return new
+    }
 
     var sections: [(group: MailGroup, threads: [MailThread])] {
         let all = Dictionary(grouping: allThreads, by: group)
@@ -32,7 +38,7 @@ extension AppModel {
         Task {
             for t in wanted {
                 await GoogleSession.$ceiling.withValue(GoogleSession.background) {
-                    if let thread = try? await gmail(t.account).thread(t.threadID) { await readGroup(thread) }
+                    if let thread = try? await body(t.id) { await readGroup(thread) }
                 }
                 reading.remove(t.id)
             }

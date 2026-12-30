@@ -1,7 +1,7 @@
 import Foundation
 
 /// メールに付いてきた会議の招待（iCalendar）。
-public struct Invite: Equatable {
+public struct Invite: Equatable, Codable {
     public enum Answer: String, CaseIterable, Sendable {
         case accepted, tentative, declined
         public var name: String { ["accepted": "参加", "tentative": "未定", "declined": "不参加"][rawValue]! }
@@ -63,7 +63,7 @@ public struct Invite: Equatable {
 }
 
 /// メルマガの配信停止の方法（List-Unsubscribe）。
-public enum Unsubscribe: Equatable {
+public enum Unsubscribe: Equatable, Codable {
     /// 押すだけで止まる（RFC 8058）。
     case oneClick(URL)
     case mail(to: String, subject: String)

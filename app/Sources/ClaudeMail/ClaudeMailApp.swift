@@ -14,7 +14,7 @@ struct ClaudeMailApp: App {
 
     var body: some Scene {
         Window("ClaudeMail", id: "main") {
-            RootView().environmentObject(delegate.model).frame(minWidth: 860, minHeight: 600)
+            RootView().environmentObject(delegate.model).frame(minWidth: 700, minHeight: 600)
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1360, height: 860)
@@ -22,13 +22,14 @@ struct ClaudeMailApp: App {
             CommandGroup(after: .appInfo) { Button("更新を確かめる…") { delegate.model.updater.check(quiet: false) } }
             CommandGroup(replacing: .newItem) {
                 Button("メールを書く") { delegate.model.composeNew() }.keyboardShortcut("n")
-                Button("新しいメールを確かめる") { delegate.model.refresh(quiet: false) }.keyboardShortcut("r")
+                Button("新しいメールを確かめる") { delegate.model.refresh(quiet: false, thorough: true) }.keyboardShortcut("r")
             }
             CommandGroup(replacing: .printItem) { Button("印刷…") { delegate.model.printCurrent() }.keyboardShortcut("p") }
             CommandGroup(before: .toolbar) {
                 Button("メール") { delegate.model.showMail() }.keyboardShortcut("1")
                 Button("カレンダー") { delegate.model.showCalendar() }.keyboardShortcut("2")
                 Button("カレンダーを新しいウインドウで開く") { delegate.model.openCalendarWindow() }.keyboardShortcut("2", modifiers: [.command, .shift])
+                Button("左の欄を隠す・出す") { delegate.model.sidebar.toggle() }.keyboardShortcut("s", modifiers: [.command, .control])
                 Button("メールを検索") { delegate.model.focusSearch() }.keyboardShortcut("f")
             }
             CommandGroup(replacing: .help) { Button("キー操作の一覧") { delegate.model.notice = Keys.help } }
@@ -67,13 +68,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard model.hasUnfinished else { return .terminateNow }
         Task {
-            await withTaskGroup(of: Void.self) { group in
+            let done = await withTaskGroup(of: Bool.self) { group in
                 group.addTask { await self.model.finish() }
-                group.addTask { try? await Task.sleep(for: .seconds(15)) }
-                await group.next()
+                group.addTask { try? await Task.sleep(for: .seconds(15)); return false }
+                let first = await group.next() ?? false
                 group.cancelAll()
+                return first
             }
-            sender.reply(toApplicationShouldTerminate: true)
+            sender.reply(toApplicationShouldTerminate: done || SelfTest.isOn || AppModel.leaveAnyway())
         }
         return .terminateLater
     }

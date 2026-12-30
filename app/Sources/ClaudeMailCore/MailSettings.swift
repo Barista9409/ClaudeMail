@@ -124,15 +124,6 @@ extension GmailAPI {
 
     // MARK: 新着と相手
 
-    /// 受信トレイの未読のうち、`known` と版が違うもの。
-    public func unread(known: [String: String]) async throws -> (now: [String: String], new: [MailThread]) {
-        struct Reply: Decodable { struct Item: Decodable { var id: String; var historyId: String? }; var threads: [Item]? }
-        let items = try await session.json(Reply.self, url("threads", [("maxResults", "20"), ("labelIds", "INBOX"), ("labelIds", "UNREAD")])).threads ?? []
-        let changed = items.filter { known[$0.id] != ($0.historyId ?? "") }
-        let new = try await inOrder(changed) { try await summary($0.id, version: $0.historyId) }
-        return (Dictionary(items.map { ($0.id, $0.historyId ?? "") }) { $1 }, new.compactMap { $0 })
-    }
-
     /// 送信済みのうち、まだ読んでいないものの宛先。
     public func sentRecipients(skipping known: Set<String>) async throws -> [(id: String, to: String, date: Date)] {
         struct Reply: Decodable { struct Item: Decodable { var id: String }; var messages: [Item]? }

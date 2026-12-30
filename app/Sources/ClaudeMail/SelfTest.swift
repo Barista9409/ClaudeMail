@@ -20,6 +20,13 @@ enum SelfTest {
         model.useTestServer(URL(string: "http://127.0.0.1:\(port)")!)
     }
 
+    /// 偽の Google に届いた問い合わせ。読むと空になる。
+    private static func calls() async -> [String] {
+        let port = ProcessInfo.processInfo.environment["CLAUDEMAIL_FAKE_GOOGLE"] ?? "0"
+        guard let (data, _) = try? await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(port)/debug/calls")!) else { return [] }
+        return (try? JSONDecoder().decode([String].self, from: data)) ?? []
+    }
+
     static func run(_ model: AppModel) {
         guard folder != nil else { return }
         if let port = ProcessInfo.processInfo.environment["CLAUDEMAIL_FAKE_UPDATE"] { return update(model, port) }
@@ -82,7 +89,7 @@ enum SelfTest {
             // 本物のマウスで、一覧から左のラベルへ引きずる。
             let trip = ThreadKey(account: "hana@example.com", id: "trip")
             await drag("mail", from: "row:trip", to: "folder:住まい")
-            await until { model.thread(trip) == nil && model.lastUndo != nil }
+            await until { !model.visibleThreads.contains { $0.id == trip } && model.lastUndo != nil }
             model.lastUndo?()
             await until { model.thread(trip)?.labels.isSuperset(of: ["INBOX", "Label_2"]) == true }
             precondition(model.thread(trip)?.labels.contains("Label_1") == false)
@@ -229,6 +236,72 @@ enum SelfTest {
                 window.close()
             }
 
+            model.select(wallpaper)
+            await until { model.selected?.id == wallpaper }
+            // 控えが Mac に残り、開き直しても、本文も一覧も取り寄せ直さない。
+            await until { model.cache.mail("hana@example.com")?.list(.system("INBOX"))?.threads.contains { $0.threadID == "arrived" } == true }
+            await until { model.cache.body(wallpaper) != nil && !model.loading }
+            await pause(2)
+            _ = await calls()
+            model.select(news)
+            await until { model.selected?.id == news }
+            model.select(wallpaper)
+            await until { model.selected?.id == wallpaper }
+            model.open(.archive)
+            model.open(.system("INBOX"))
+            precondition(!model.allThreads.isEmpty)
+            await until { !model.loading }
+            await pause(1)
+            let used = await calls()
+            precondition(!used.contains { $0.hasPrefix("GET threads") }, "控えがあるのに読み直した：\(used)")
+            // 開いたままのメールを未読に戻すと、一覧に戻り、確認しても既読にならない。
+            model.select(wallpaper)
+            await until { model.selected?.id == wallpaper }
+            model.change([wallpaper], add: ["UNREAD"])
+            precondition(model.selectedID == nil)
+            await pause(1)
+            model.refresh(quiet: true)
+            await pause(2)
+            precondition(model.thread(wallpaper)?.unread == true)
+            // 返信を開くと、すぐ打てる。ほかの相手がいれば、全員に切り替えられる。
+            let meet = ThreadKey(account: "hana@work.example", id: "meeting")
+            model.select(meet)
+            await until { model.selected?.id == meet }
+            model.startReply()
+            await until { main?.firstResponder is NSTextView }
+            precondition(model.others(meet) == 1)
+            model.turnReply(meet, .replyAll)
+            precondition(model.outgoing[meet]?.cc.contains("sato@example.net") == true)
+            await pause(1)
+            shoot("reply-all")
+            model.discard(meet)
+            // 本文を書かずに転送できる。元の添付が付く。
+            model.select(wallpaper)
+            await until { model.selected?.id == wallpaper }
+            model.startReply(.forward)
+            await until { model.outgoing[wallpaper]?.files.count == 1 && !model.attaching.contains(wallpaper) }
+            precondition(model.outgoing[wallpaper]?.isEmpty == false)
+            await pause(1)
+            shoot("forward")
+            model.discard(wallpaper)
+            // メールの日時から予定を作る。
+            model.makeEvent(wallpaper)
+            await until { model.calendar.form != nil && main?.attachedSheet != nil }
+            precondition(Calendar.current.dateComponents([.month, .day], from: model.calendar.form!.start) == DateComponents(month: 1, day: 15))
+            await pause(1)
+            shoot("make-event", window: main?.attachedSheet)
+            model.calendar.form = nil
+            await until { main?.attachedSheet == nil }
+            model.showMail()
+            // 左の欄を隠して、狭い窓で見る。
+            model.sidebar = false
+            main?.setContentSize(NSSize(width: 720, height: 780))
+            await pause(1)
+            shoot("small")
+            model.sidebar = true
+            main?.setContentSize(NSSize(width: 1280, height: 800))
+            model.activity = [:]
+            await pause(1)
             model.select(wallpaper)
             await until { model.selected?.id == wallpaper }
             _ = model.handOff(wallpaper, id: "TESTTEST")

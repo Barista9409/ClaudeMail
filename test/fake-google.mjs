@@ -86,7 +86,8 @@ function work() {
 
 export function start(port = 0) {
   const users = [personal(`http://127.0.0.1:${port}`), work()];
-  const codes = new Map();
+  for (const u of users) u.history = [];
+  const codes = new Map(), calls = [];
   let signIns = 0, busyOnce = true;
   const server = createServer(async (req, res) => {
     const chunks = [];
@@ -120,9 +121,12 @@ export function start(port = 0) {
         const n = f.get("refresh_token")?.match(/^refresh-(\d)$/)?.[1];
         return n ? send(200, { access_token: `access-${n}`, expires_in: 3600 }) : send(400, { error: "invalid_grant" });
       }
+      if (url.pathname === "/debug/calls") return send(200, calls.splice(0));
       if (url.pathname === "/debug") return send(200, users);
       if (url.pathname === "/debug/arrive") {
-        users[0].threads.push(thread("arrived", message({ from: "写真クラブ <club@example.org>", to: users[0].email, subject: "今とどいたメール", date: new Date(), labels: ["INBOX", "UNREAD"], text: "新着の試験です。" })));
+        const t = thread("arrived", message({ from: "写真クラブ <club@example.org>", to: users[0].email, subject: "今とどいたメール", date: new Date(), labels: ["INBOX", "UNREAD"], text: "新着の試験です。" }));
+        users[0].threads.push(t);
+        users[0].history.push({ id: t.historyId, messagesAdded: [{ message: { id: t.messages[0].id, threadId: t.id, labelIds: ["INBOX", "UNREAD"] } }] });
         return send(200, {});
       }
       // 最初の通行証（stale）はわざと断り、取り直せるかを試す。
@@ -130,6 +134,7 @@ export function start(port = 0) {
       if (n === undefined) return fail(401, "Invalid Credentials", "authError");
       if (busyOnce) { busyOnce = false; return fail(429, "Too many requests", "rateLimitExceeded"); }
       const user = users[n];
+      calls.push(`${req.method} ${url.pathname.split("/users/me/").at(-1)}`);
       const body = raw.length && req.headers["content-type"]?.includes("json") ? JSON.parse(raw) : {};
       if (url.pathname.includes("/calendar/v3/")) return calendar(req.method, url, body, user, send, fail);
       if (url.pathname.includes("/drive/v3/files/")) {
@@ -152,7 +157,14 @@ function gmail(req, url, raw, body, user, send, fail) {
   const q = url.searchParams;
   const m = req.method;
   const labelsOf = (t) => new Set(t.messages.flatMap((x) => x.labelIds));
-  if (p[0] === "profile") return send(200, { emailAddress: user.email });
+  const log = (kind, t, x, labelIds) => user.history.push({ id: String(++seq), [kind]: [{ message: { id: x.id, threadId: t.id, labelIds: x.labelIds }, labelIds }] });
+  if (p[0] === "profile") return send(200, { emailAddress: user.email, historyId: String(seq) });
+  if (p[0] === "history") {
+    const from = Number(q.get("startHistoryId"));
+    if (from < 100) return fail(404, "Requested entity was not found.", "notFound");
+    const later = user.history.filter((h) => Number(h.id) > from), at = Number(q.get("pageToken") ?? 0), size = 2;
+    return send(200, { history: later.slice(at, at + size), historyId: String(seq), nextPageToken: later.length > at + size ? String(at + size) : undefined });
+  }
   if (p[0] === "settings") {
     if (m !== "GET" && !user.scope?.includes("gmail.settings.basic")) return fail(403, "Request had insufficient authentication scopes.", "insufficientPermissions");
     if (p[1] === "sendAs") return send(200, { sendAs: [{ displayName: user.name, signature: user.signature, isPrimary: true }] });
@@ -179,12 +191,13 @@ function gmail(req, url, raw, body, user, send, fail) {
       let hit = user.threads.filter((t) => want.every((l) => labelsOf(t).has(l)));
       if (q.get("includeSpamTrash") !== "true") hit = hit.filter((t) => !labelsOf(t).has("SPAM") && !labelsOf(t).has("TRASH"));
       if (text?.startsWith("-in:inbox -in:sent")) hit = hit.filter((t) => t.messages.some((x) => !["INBOX", "SENT", "DRAFT"].some((l) => x.labelIds.includes(l))));
+      else if (/^before:\d+$/.test(text ?? "")) hit = hit.filter((t) => t.messages.some((x) => Number(x.internalDate) < Number(text.slice(7)) * 1000));
       else if (text) hit = hit.filter((t) => JSON.stringify(t.messages.map((x) => [x.snippet, x.payload.headers])).includes(text));
       return send(200, { threads: hit.map(({ id, historyId }) => ({ id, historyId, snippet: "" })), resultSizeEstimate: hit.length });
     }
     const t = user.threads.find((x) => x.id === p[1]);
     if (!t) return fail(404, "Requested entity was not found.", "notFound");
-    const change = (add, remove) => { t.historyId = String(++seq); for (const x of t.messages) x.labelIds = [...new Set([...x.labelIds, ...add])].filter((l) => !remove.includes(l)); };
+    const change = (add, remove) => { for (const x of t.messages) { const a = add.filter((l) => !x.labelIds.includes(l)), r = remove.filter((l) => x.labelIds.includes(l)); x.labelIds = [...x.labelIds, ...a].filter((l) => !r.includes(l)); if (a.length) log("labelsAdded", t, x, a); if (r.length) log("labelsRemoved", t, x, r); } t.historyId = String(seq); };
     if (p[2] === "modify") { change(body.addLabelIds, body.removeLabelIds); return send(200, { id: t.id }); }
     if (p[2] === "trash") { change(["TRASH"], ["INBOX"]); return send(200, { id: t.id }); }
     if (p[2] === "untrash") { change([], ["TRASH"]); return send(200, { id: t.id }); }
@@ -216,11 +229,12 @@ function gmail(req, url, raw, body, user, send, fail) {
     let t = user.threads.find((y) => y.id === message.threadId);
     if (!t) user.threads.unshift((t = { id: `t${++seq}`, messages: [] }));
     t.messages.push(x);
-    t.historyId = String(++seq);
+    log("messagesAdded", t, x);
+    t.historyId = String(seq);
     return x;
   };
   const message_ = (head, text, label, html, images) => message_make({ html, images,  from: head("From"), to: head("To"), subject: head("Subject"), text, date: new Date(), labels: [label] });
-  const drop = (id) => { for (const t of user.threads) t.messages = t.messages.filter((x) => x.id !== id); user.threads = user.threads.filter((t) => t.messages.length); };
+  const drop = (id) => { for (const t of user.threads) for (const x of t.messages) if (x.id === id) log("messagesDeleted", t, x); for (const t of user.threads) t.messages = t.messages.filter((x) => x.id !== id); user.threads = user.threads.filter((t) => t.messages.length); };
   if (p[0] === "messages" && p[1] === "send") { user.sent.push(message); return send(200, { id: store("SENT").id }); }
   if (p[0] === "drafts") {
     const d = user.drafts.find((x) => x.id === (p[1] === "send" ? body.id : p[1]));
@@ -249,9 +263,13 @@ function calendar(m, url, body, user, send, fail) {
   if (m === "POST" && p[4] === "move") {
     const i = list.findIndex((x) => x.id === p[3]);
     const [e] = list.splice(i, 1);
-    user.events[url.searchParams.get("destination")].push(e);
+    const other = user.events[url.searchParams.get("destination")];
+    other.push(e);
+    list.touched = other.touched = Date.now();
     return send(200, e);
   }
+  if (m === "GET" && url.searchParams.get("updatedMin")) return send(200, { items: list.touched >= +new Date(url.searchParams.get("updatedMin")) ? [{ id: "x" }] : [] });
+  if (m !== "GET") list.touched = Date.now();
   if (m === "POST") { const e = clean({ id: `n${++seq}`, ...body }); list.push(e); return send(200, e); }
   // 繰り返しを 1 回ずつに開く。UNTIL、COUNT、BYDAY（曜日、第 n）、INTERVAL（毎日・毎週）だけに対応。
   const expand = (e) => {
