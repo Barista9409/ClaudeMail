@@ -181,8 +181,8 @@ extension AppModel {
 
     // MARK: 印刷
 
-    func printMail(_ message: MailMessage, account: String, in window: NSWindow? = NSApp.keyWindow, to file: URL? = nil) {
-        guard let window else { return }
+    func printMail(_ message: MailMessage, account: String, in window: NSWindow? = nil, to file: URL? = nil) {
+        guard let window = window ?? NSApp.keyWindow else { return }
         Task { Printer.print(message, images: await inlineImages(message, account: account), remote: showsImages(message), in: window, to: file) }
     }
     /// 開いているメールの、いちばん新しい 1 通。

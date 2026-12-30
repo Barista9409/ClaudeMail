@@ -56,7 +56,11 @@ public struct AutoReply: Equatable {
 }
 
 extension GmailAPI {
-    public struct Sender: Equatable { public var name: String; public var signature: String }
+    public struct Sender: Equatable {
+        public var name: String
+        public var signature: String
+        public init(name: String, signature: String) { self.name = name; self.signature = signature }
+    }
 
     public func sender() async throws -> Sender {
         struct Reply: Decodable {
