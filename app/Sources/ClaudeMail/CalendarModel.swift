@@ -167,7 +167,8 @@ final class CalendarModel: ObservableObject {
                         guard stores[account] != nil else { continue }
                         stores[account]?.calendars = new
                         let ids = Set(new.map(\.id))
-                        stores[account]?.slots = stores[account]!.slots.filter { ids.contains($0.key) }
+                        let slots = stores[account]?.slots.filter { ids.contains($0.key) } ?? [:]
+                        stores[account]?.slots = slots
                         listed.insert(account)
                         show()
                     }
