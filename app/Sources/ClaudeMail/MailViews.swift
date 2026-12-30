@@ -349,7 +349,7 @@ private struct ThreadRow: View {
             Label(count > 1 ? "\(count) 件のメール" : thread.subject, systemImage: "envelope").font(.system(size: 13)).lineLimit(1)
                 .foregroundStyle(Theme.ink).padding(.horizontal, 12).frame(maxWidth: 260).frame(height: 34).background(Theme.marker, in: RoundedRectangle(cornerRadius: 8))
         }
-        .overlay(alignment: .trailing) { if hovering { quick } }
+        .overlay(alignment: .bottomTrailing) { if hovering { quick } }
         .onHover { hovering = $0 }
         .contextMenu { ThreadMenu(keys: model.targets(from: thread.id)) }
         .testSpot("row:\(thread.threadID)")
@@ -365,7 +365,7 @@ private struct ThreadRow: View {
         }
         .background(Color.white, in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.border))
-        .padding(.trailing, 10)
+        .padding(EdgeInsets(top: 0, leading: 0, bottom: 6, trailing: 10))
     }
 }
 
