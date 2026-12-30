@@ -591,31 +591,38 @@ struct ClaudeBar: View {
 
     private var text: String { model.outgoing[key]?.draft.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" }
     private var hint: String {
-        if !writing { return "Claude に頼む（例：22日でお願いして）" }
+        if !writing { return "ほかのことを頼む（例：22日でお願いして）" }
         return text.isEmpty ? "Claude に書いてもらう（例：お礼を伝えて）" : "Claude に直してもらう（例：短くして）"
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            // ボタンは押すだけ、欄は書いて頼む。送る矢印は、書いたときだけ欄の中に出す。
+            if !writing {
+                HStack(spacing: 6) {
+                    Text("Claude に頼む").font(.system(size: 13, weight: .semibold)).fixedSize().padding(.trailing, 4)
+                    ForEach(ClaudeRequest.buttons, id: \.self) { r in Button(r.title) { ask(r) }.buttonStyle(ActionStyle(small: true)) }
+                }
+            }
             HStack(spacing: 8) {
                 HStack(spacing: 8) {
                     Image(systemName: "bubble.left").foregroundStyle(Theme.accent)
                     TextField("Claude に頼む", text: $wish, prompt: Text(hint)).textFieldStyle(.plain).focused($focused).onSubmit(send)
                         .onExitCommand { focused = false }
-                    if !focused { Text("⌘J").font(.system(size: 12)).foregroundStyle(Theme.sub) }
+                    if !blank {
+                        Button(action: send) { Image(systemName: "arrow.up.circle.fill").font(.system(size: 20)).foregroundStyle(Theme.accent) }
+                            .buttonStyle(.plain).help("書いた内容で頼む（Enter）").accessibilityLabel("書いた内容で頼む")
+                    } else if !focused {
+                        Text("⌘J").font(.system(size: 12)).foregroundStyle(Theme.sub)
+                    }
                 }
                 .font(.system(size: 13)).padding(.horizontal, 10).frame(height: 34)
                 .background(Color.white, in: RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(focused ? Theme.accent : Theme.border, lineWidth: focused ? 2 : 1))
-                if writing, wish.isEmpty, !text.isEmpty {
+                if writing, blank, !text.isEmpty {
                     Menu("直し方") { ForEach(Self.fixes, id: \.self) { fix in Button(fix) { model.ask(.rewrite, wish: fix) } } }.fixedSize()
-                } else {
-                    Button("頼む", action: send).buttonStyle(ActionStyle(primary: true)).disabled(wish.isEmpty && !writing)
-                }
-            }
-            if !writing {
-                HStack(spacing: 6) {
-                    ForEach(ClaudeRequest.buttons, id: \.self) { r in Button(r.title) { ask(r) }.buttonStyle(ActionStyle(small: true)) }
+                } else if writing, blank, !key.account.isEmpty {
+                    Button(ClaudeRequest.reply.title) { ask(.reply) }.buttonStyle(ActionStyle())
                 }
             }
             status
@@ -642,9 +649,12 @@ struct ClaudeBar: View {
         .font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
     }
 
-    private func send() { ask(!writing ? .free : text.isEmpty ? (key.account.isEmpty ? .compose : .reply) : .rewrite) }
+    private var blank: Bool { wish.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private func send() {
+        guard !blank else { return }
+        ask(!writing ? .free : text.isEmpty ? (key.account.isEmpty ? .compose : .reply) : .rewrite)
+    }
     private func ask(_ request: ClaudeRequest) {
-        if request == .free, wish.trimmingCharacters(in: .whitespaces).isEmpty { return }
         model.ask(request, wish: wish)
         wish = ""
     }
