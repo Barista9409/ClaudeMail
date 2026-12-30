@@ -31,7 +31,9 @@ extension AppModel {
         guard !wanted.isEmpty else { return }
         Task {
             for t in wanted {
-                if let thread = try? await gmail(t.account).thread(t.threadID) { await readGroup(thread) }
+                await GoogleSession.$ceiling.withValue(GoogleSession.background) {
+                    if let thread = try? await gmail(t.account).thread(t.threadID) { await readGroup(thread) }
+                }
                 reading.remove(t.id)
             }
             saveGroups()

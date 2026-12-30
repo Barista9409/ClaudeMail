@@ -37,6 +37,7 @@ final class AppModel: ObservableObject {
     private var alert: NSAlert?
     @Published var toast: Toast?
     @Published private(set) var loading = false
+    private var listing: Task<Void, Never>?
 
     // 別の窓
     /// 1 通だけで開いている窓。
@@ -404,16 +405,24 @@ final class AppModel: ObservableObject {
         let now = generation
         let (folder, searched) = (scope, searched)
         if !quiet { loading = true }
-        Task {
-            await withTaskGroup(of: Void.self) { group in
-                for a in shownAccounts { group.addTask { await self.loadFirst(a.email, folder, searched, now, quiet) } }
+        // 前のフォルダーの読み込みが残っていたら、やめる。読めた分は覚えてあるので、無駄にならない。
+        listing?.cancel()
+        listing = Task {
+            await GoogleSession.$ceiling.withValue(GoogleSession.listing) {
+                await withTaskGroup(of: Void.self) { group in
+                    for a in shownAccounts { group.addTask { await self.loadFirst(a.email, folder, searched, now, quiet) } }
+                }
             }
-            if now == generation { loading = false }
+            guard now == generation else { return }
+            loading = false
+            // 新着と相手の確認は、一覧のあとに、余りの分で行う。
+            for a in accounts {
+                Task { await GoogleSession.$ceiling.withValue(GoogleSession.background) { await checkNew(a.email); await learn(a.email) } }
+            }
         }
         for a in accounts {
             Task { if let new = try? await gmail(a.email).labels() { labels[a.email] = new } }
         }
-        for a in accounts { Task { await checkNew(a.email); await learn(a.email) } }
         if screen == .calendar || calendarWindow != nil { calendar.reload() }
     }
 
@@ -452,7 +461,7 @@ final class AppModel: ObservableObject {
             for a in shownAccounts {
                 guard let next = lists[a.email]?.next else { continue }
                 do {
-                    let page = try await gmail(a.email).list(folder, query: searched, page: next)
+                    let page = try await GoogleSession.$ceiling.withValue(GoogleSession.listing) { try await gmail(a.email).list(folder, query: searched, page: next) }
                     guard now == generation else { return }
                     let ids = Set(lists[a.email]?.threads.map(\.threadID) ?? [])
                     lists[a.email]?.threads += page.threads.filter { !ids.contains($0.threadID) }

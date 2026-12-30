@@ -299,7 +299,9 @@ private struct ThreadList: View {
                         } else { ForEach(threads) { row($0) } }
                         if model.hasMore { Button("続きを読み込む") { model.loadMore() }.buttonStyle(ActionStyle()).padding(16) }
                     }
-                    if threads.isEmpty, !model.loading {
+                    if threads.isEmpty, model.loading {
+                        Text("読み込んでいます…").font(.system(size: 13)).foregroundStyle(Theme.sub).padding(24)
+                    } else if threads.isEmpty, model.shownAccounts.allSatisfy({ model.errors[$0.email] == nil }) {
                         Text(model.searched.isEmpty ? "メールはありません" : "見つかりませんでした").font(.system(size: 13)).foregroundStyle(Theme.sub).padding(24)
                     }
                 }

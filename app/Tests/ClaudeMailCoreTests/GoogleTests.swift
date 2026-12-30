@@ -300,6 +300,36 @@ final class GoogleTests: XCTestCase {
         } catch { XCTAssertEqual((error as? GoogleError)?.kind, .needsPermission) }
     }
 
+    /// 同じ版のやり取りは読み直さず、1 分あたりの上限を超える前に待つ。
+    func testQuota() async throws {
+        final class Log: @unchecked Sendable {
+            private let lock = NSLock()
+            private var items: [(Date, Int)] = []
+            func add(_ n: Int) { lock.withLock { items.append((Date(), n)) } }
+            var all: [(Date, Int)] { lock.withLock { items } }
+        }
+        let log = Log()
+        let tokens = OAuthTokens(access: "a", expires: Date().addingTimeInterval(3600), refresh: "r")
+        let session = GoogleSession(client: client, refreshToken: "r", tokens: tokens, window: 2) { request in
+            let url = request.url!
+            log.add(GoogleSession.units("GET", url))
+            let body = url.lastPathComponent == "threads"
+                ? #"{"threads":[\#((1...200).map { "{\"id\":\"t\($0)\",\"historyId\":\"1\"}" }.joined(separator: ","))]}"#
+                : #"{"id":"\#(url.lastPathComponent)","historyId":"1","messages":[{"id":"m","labelIds":["INBOX"],"internalDate":"0"}]}"#
+            return (Data(body.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        let gmail = GmailAPI(session: session, account: "hana@example.com")
+        let first = try await gmail.list(.system("INBOX"), query: "", page: nil)
+        XCTAssertEqual(first.threads.count, 200)
+        XCTAssertEqual(log.all.count, 201)
+        for (start, _) in log.all {
+            let used = log.all.filter { $0.0 >= start && $0.0 < start.addingTimeInterval(1.8) }.reduce(0) { $0 + $1.1 }
+            XCTAssertLessThanOrEqual(used, 6000)
+        }
+        _ = try await gmail.list(.system("STARRED"), query: "", page: nil)
+        XCTAssertEqual(log.all.count, 202, "ほかのフォルダーでも読み直さない")
+    }
+
     func testExpiredSignIn() async throws {
         let session = GoogleSession(client: client, refreshToken: "revoked", endpoints: GoogleEndpoints(testServer: base))
         do { _ = try await GmailAPI.address(of: session); XCTFail() } catch { XCTAssertEqual((error as? GoogleError)?.kind, .signInAgain) }

@@ -50,7 +50,7 @@ public struct GmailAPI: Sendable {
             var threads: [Item]?
             var nextPageToken: String?
         }
-        var q: [(String, String)] = [("maxResults", "40")]
+        var q: [(String, String)] = [("maxResults", folder == .system("INBOX") ? "40" : "25")]
         if let id = folder.labelID { q.append(("labelIds", id)) }
         if ["SPAM", "TRASH"].contains(folder.labelID) { q.append(("includeSpamTrash", "true")) }
         let search = [folder == .archive ? "-in:inbox -in:sent -in:drafts -in:chats" : "", query].filter { !$0.isEmpty }.joined(separator: " ")
@@ -59,10 +59,20 @@ public struct GmailAPI: Sendable {
         let reply = try await session.json(Reply.self, url("threads", q))
         let threads = try await inOrder(reply.threads ?? []) { item -> MailThread? in
             if let old = known[item.id], old.historyID == item.historyId { return old }
-            do { return try await summary(item.id) } catch let e as GoogleError where e.kind == .notFound { return nil }
+            return try await summary(item.id, version: item.historyId)
         }
         // 検索はメール 1 通ごとに当たるので、やり取りの一部が受信トレイにあるものはここで外す。
         return Page(threads: threads.compactMap { $0 }.filter { folder != .archive || folder.holds($0.labels) }, next: reply.nextPageToken)
+    }
+
+    /// 一覧の 1 行分。見つからなければ nil。
+    func summary(_ id: String, version: String?) async throws -> MailThread? {
+        if let known = await session.summary(id, version: version) { return known }
+        do {
+            let new = try await summary(id)
+            await session.remember(new, version: version)
+            return new
+        } catch let e as GoogleError where e.kind == .notFound { return nil }
     }
 
     func summary(_ id: String) async throws -> MailThread {

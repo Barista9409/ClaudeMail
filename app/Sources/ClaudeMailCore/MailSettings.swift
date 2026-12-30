@@ -129,9 +129,7 @@ extension GmailAPI {
         struct Reply: Decodable { struct Item: Decodable { var id: String; var historyId: String? }; var threads: [Item]? }
         let items = try await session.json(Reply.self, url("threads", [("maxResults", "20"), ("labelIds", "INBOX"), ("labelIds", "UNREAD")])).threads ?? []
         let changed = items.filter { known[$0.id] != ($0.historyId ?? "") }
-        let new = try await inOrder(changed) { item -> MailThread? in
-            do { return try await summary(item.id) } catch let e as GoogleError where e.kind == .notFound { return nil }
-        }
+        let new = try await inOrder(changed) { try await summary($0.id, version: $0.historyId) }
         return (Dictionary(items.map { ($0.id, $0.historyId ?? "") }) { $1 }, new.compactMap { $0 })
     }
 
