@@ -19,6 +19,8 @@ final class GroupTests: XCTestCase {
         XCTAssertEqual(group(mail("店 <order@shop.example>", "ご注文の確認", "ご確認ください。"), known: false), .notice)
         XCTAssertEqual(group(mail("店 <hello@shop.example>", "ご注文ありがとうございます：ご注文番号 12", list: true)), .notice)
         XCTAssertEqual(group(mail("店 <hello@shop.example>", "冬のセール", list: true)), .broadcast)
+        XCTAssertEqual(group(mail("Repo <notifications@code.example>", "[app] Run failed", labels: ["INBOX", "CATEGORY_UPDATES"], list: true)), .notice)
+        XCTAssertEqual(group(mail("店 <notifications@shop.example>", "冬のセール", labels: ["INBOX", "CATEGORY_PROMOTIONS"], list: true)), .broadcast)
         XCTAssertEqual(group(mail("友だち <a@sns.example>", "新しいコメント", labels: ["INBOX", "CATEGORY_SOCIAL"], list: true)), .notice)
         XCTAssertEqual(group(mail("PTA <pta@example.org>", "次の集まり", "出られますか？", list: true), known: true), .reply)
         XCTAssertEqual(group(mail("田中 <tanaka@example.org>", "招待: 会議 @ 1月8日")), .reply)

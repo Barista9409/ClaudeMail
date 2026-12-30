@@ -59,6 +59,8 @@ public struct GroupBook: Codable, Equatable {
         if m.labels.contains("CATEGORY_PROMOTIONS") { return .broadcast }
         if known(email), !robot { return .check }
         if m.labels.contains("CATEGORY_SOCIAL") || Self.matches(Self.receipts, m.subject) { return .notice }
+        // GitHub などの通知は、自分のことを知らせるものでも、配信用の印が付いている。
+        if Self.matches("^(notifications?|notify|alerts?|security)([.+_-].*|\\d*)@", email) { return .notice }
         if m.unsubscribe != nil || m.bulk || m.labels.contains("CATEGORY_FORUMS") { return .broadcast }
         return robot || m.automatic || m.labels.contains("CATEGORY_UPDATES") ? .notice : .check
     }
