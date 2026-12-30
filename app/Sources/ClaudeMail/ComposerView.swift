@@ -33,8 +33,7 @@ struct Composer: View {
                 .padding(10).background(Theme.marker.opacity(0.5))
             }
             DraftEditor(draft: Binding(get: { mail.draft }, set: { value in model.edit(key) { $0.draft = value } }))
-                .frame(minHeight: 100, idealHeight: editorHeight, maxHeight: editorHeight ?? .infinity)
-                .layoutPriority(editorHeight == nil ? 0 : 1)
+                .frame(minHeight: editorHeight ?? 100, maxHeight: editorHeight ?? .infinity)
             extras
             ClaudeBar(key: key, writing: true).padding(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12)).background(Theme.ground)
             line

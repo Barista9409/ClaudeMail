@@ -518,7 +518,7 @@ struct Reader: View {
                 } else {
                     mail
                     if composing {
-                        Composer(key: thread.id, editorHeight: max(130, geo.size.height * 0.34))
+                        Composer(key: thread.id, editorHeight: max(130, geo.size.height * 0.28))
                     } else if thread.latest != nil {
                         ClaudeBar(key: thread.id).padding(14).background(Theme.ground, in: RoundedRectangle(cornerRadius: 12))
                             .padding(EdgeInsets(top: 4, leading: 20, bottom: 20, trailing: 20))
