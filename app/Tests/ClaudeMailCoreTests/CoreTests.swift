@@ -96,6 +96,14 @@ final class RequestTests: XCTestCase {
         XCTAssertNil(h.continued(a, now: now.addingTimeInterval(9_000)))
     }
 
+    func testButtonsAskBeforeActing() {
+        XCTAssertEqual(ClaudeRequest.buttons.map(\.title), ["日程登録", "返信案", "内容確認", "メモを保存"])
+        XCTAssertTrue(ClaudeRequest.schedule.prompt(handoffID: "A").contains("私が選ぶまで登録しないで"))
+        XCTAssertTrue(ClaudeRequest.memo.prompt(handoffID: "A").contains("よいと言ってから保存"))
+        XCTAssertTrue(ClaudeRequest.reply.prompt(handoffID: "A").contains("断る案"))
+        XCTAssertFalse(ClaudeRequest.reply.prompt(handoffID: "A", wish: "22日で").contains("断る案"))
+    }
+
     func testWish() {
         XCTAssertEqual(ClaudeRequest.reply.prompt(handoffID: "X", wish: " 22日で\n").components(separatedBy: "\n").last, "伝えたいこと：22日で")
         XCTAssertTrue(ClaudeRequest.rewrite.prompt(handoffID: "X").hasSuffix("直したい点："))
