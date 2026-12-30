@@ -27,15 +27,16 @@ struct ActionStyle: ButtonStyle {
     var primary = false
     /// 横幅いっぱいに広げる。
     var wide = false
+    var small = false
     @Environment(\.isEnabled) private var isEnabled
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 13, weight: primary ? .semibold : .regular))
             .lineLimit(1)
             .fixedSize()
-            .padding(.horizontal, 12)
+            .padding(.horizontal, small ? 9 : 12)
             .frame(maxWidth: wide ? .infinity : nil)
-            .frame(height: 34)
+            .frame(height: small ? 28 : 34)
             .foregroundStyle(primary ? Color.white : Theme.ink)
             .background(primary ? Theme.accent : Color.white, in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(primary ? Color.clear : Theme.border))

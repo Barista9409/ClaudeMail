@@ -614,9 +614,10 @@ struct ClaudeBar: View {
                 }
             }
             if !writing {
+                // 入りきらない幅では、2 段に分ける。
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) { draft; others }
-                    HStack(spacing: 8) { draft; Menu("ほかの頼み方") { others }.fixedSize() }
+                    HStack(spacing: 20) { buttons("返信案", ClaudeRequest.replies); buttons("読む", ClaudeRequest.readings) }
+                    VStack(alignment: .leading, spacing: 8) { buttons("返信案", ClaudeRequest.replies); buttons("読む", ClaudeRequest.readings) }
                 }
             }
             status
@@ -626,15 +627,12 @@ struct ClaudeBar: View {
 
     private static let fixes = ["もっと短く", "もっと丁寧に", "もっとやわらかく", "誤字と分かりにくい所を直して"]
 
-    private var draft: some View {
-        Button { ask(.reply) } label: { ActionLabel(title: "返信を下書き", icon: "square.and.pencil", key: "⌘⇧R") }.buttonStyle(ActionStyle())
+    private func buttons(_ title: String, _ list: [ClaudeRequest]) -> some View {
+        HStack(spacing: 6) {
+            Text(title).font(.system(size: 12)).foregroundStyle(Theme.sub).fixedSize().frame(minWidth: 40, alignment: .leading)
+            ForEach(list, id: \.self) { r in Button(r.title) { ask(r) }.buttonStyle(ActionStyle(small: true)) }
+        }
     }
-    @ViewBuilder private var others: some View {
-        Button("要点と注意点") { ask(.summary) }.buttonStyle(ActionStyle())
-        Button("断る返信") { ask(.decline) }.buttonStyle(ActionStyle())
-        Button("日程を調整") { ask(.schedule) }.buttonStyle(ActionStyle())
-    }
-
     @ViewBuilder private var status: some View {
         HStack(spacing: 8) {
             if let activity = model.activity[key] {

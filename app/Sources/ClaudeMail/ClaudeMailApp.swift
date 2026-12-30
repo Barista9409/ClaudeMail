@@ -1,3 +1,4 @@
+import ClaudeMailCore
 import SwiftUI
 
 @main
@@ -31,7 +32,11 @@ struct ClaudeMailApp: App {
             CommandGroup(replacing: .help) { Button("キー操作の一覧") { delegate.model.notice = Keys.help } }
             CommandMenu("Claude") {
                 Button("Claude に頼む") { delegate.model.focusClaude() }.keyboardShortcut("j")
-                Button("返信を下書き") { delegate.model.ask(.reply) }.keyboardShortcut("r", modifiers: [.command, .shift])
+                Divider()
+                Button("返信案：おまかせ") { delegate.model.ask(.reply) }.keyboardShortcut("r", modifiers: [.command, .shift])
+                ForEach(ClaudeRequest.replies.filter { $0 != .reply }, id: \.self) { r in Button("返信案：\(r.title)") { delegate.model.ask(r) } }
+                Divider()
+                ForEach(ClaudeRequest.readings, id: \.self) { r in Button(r.title) { delegate.model.ask(r) } }
             }
         }
         Settings { SettingsView().environmentObject(delegate.model) }
