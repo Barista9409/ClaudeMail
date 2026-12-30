@@ -129,7 +129,7 @@ private struct ClaudeSettings: View {
                     Button("ファイルを選ぶ") { chooseKnowledge() }.buttonStyle(ActionStyle())
                 }
             }
-            Text("Claude は、送信、削除、転送、カレンダーの操作はできません。いつもあなたが操作します。").font(.system(size: 13)).foregroundStyle(Theme.sub)
+            Text("ClaudeMail から、Claude が送信・削除・転送をすることはできません。日程登録とメモの保存は、Claude につないだ Google カレンダーと GitHub を使います。").font(.system(size: 13)).foregroundStyle(Theme.sub).fixedSize(horizontal: false, vertical: true)
             Toggle("拡張機能を使わず、本文を指示に入れて渡す", isOn: $model.alwaysInline).font(.system(size: 13))
         }
         .padding(28)
