@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 
 struct RootView: View {
     @EnvironmentObject var model: AppModel
+    @Environment(\.openWindow) private var openWindow
     /// 利用者が動かした一覧の幅。0 は、窓の幅に合わせておまかせ。
     @AppStorage("listWidth") private var chosen = 0.0
 
@@ -37,7 +38,7 @@ struct RootView: View {
         .background(Color.white)
         .ignoresSafeArea()
         .preferredColorScheme(.light)
-        .alert(item: $model.notice) { Alert(title: Text($0.title), message: Text($0.detail)) }
+        .onAppear { model.opener = openWindow }
     }
 
     @ViewBuilder private var detail: some View {
@@ -78,7 +79,7 @@ struct Welcome: View {
     }
 }
 
-private struct ToastView: View {
+struct ToastView: View {
     @EnvironmentObject var model: AppModel
     var body: some View {
         if let toast = model.toast {
@@ -109,7 +110,7 @@ private struct Sidebar: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Picker("表示", selection: $model.screen) {
+            Picker("表示", selection: Binding(get: { model.screen }, set: { $0 == .mail ? model.showMail() : model.showCalendar() })) {
                 Text("メール").tag(AppModel.Screen.mail)
                 Text("カレンダー").tag(AppModel.Screen.calendar)
             }
@@ -344,6 +345,9 @@ private struct ThreadRow: View {
             NSApp.keyWindow?.makeFirstResponder(nil)
             model.click(thread.id, NSEvent.modifierFlags)
         }
+        .simultaneousGesture(TapGesture(count: 2).onEnded {
+            if NSEvent.modifierFlags.isDisjoint(with: [.shift, .command]) { model.openWindow(thread.id) }
+        })
         .draggable(MailDrag(keys: model.targets(from: thread.id))) {
             let count = model.targets(from: thread.id).count
             Label(count > 1 ? "\(count) 件のメール" : thread.subject, systemImage: "envelope").font(.system(size: 13)).lineLimit(1)
@@ -424,6 +428,10 @@ private struct ThreadMenu: View {
     var body: some View {
         let threads = keys.compactMap(model.thread)
         let accounts = Set(keys.map(\.account))
+        if keys.count == 1, model.windows[keys[0]] == nil {
+            Button("新しいウインドウで開く") { model.openWindow(keys[0]) }
+            Divider()
+        }
         Button(threads.contains(where: \.unread) ? "既読にする" : "未読にする") {
             if threads.contains(where: \.unread) { model.change(keys, remove: ["UNREAD"]) } else { model.change(keys, add: ["UNREAD"]) }
         }
@@ -487,7 +495,7 @@ enum Dates {
     static func weekday(_ d: Date) -> String { text(d, "E") }
 }
 
-private struct Reader: View {
+struct Reader: View {
     @EnvironmentObject var model: AppModel
     var thread: MailThread
     @State private var opened: Set<String> = []
@@ -557,19 +565,19 @@ private struct Reader: View {
 
     @ViewBuilder private var replyButtons: some View {
         if model.outgoing[thread.id] != nil {
-            Button { model.startReply() } label: { ActionLabel(title: "書きかけを開く", icon: "square.and.pencil") }.buttonStyle(ActionStyle())
+            Button { model.startReply(to: thread.id) } label: { ActionLabel(title: "書きかけを開く", icon: "square.and.pencil") }.buttonStyle(ActionStyle())
         } else {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
                     reply
-                    Button("全員に返信") { model.startReply(.replyAll) }.buttonStyle(ActionStyle()).help("全員に返信（A）")
-                    Button("転送") { model.startReply(.forward) }.buttonStyle(ActionStyle()).help("転送（F）")
+                    Button("全員に返信") { model.startReply(.replyAll, to: thread.id) }.buttonStyle(ActionStyle()).help("全員に返信（A）")
+                    Button("転送") { model.startReply(.forward, to: thread.id) }.buttonStyle(ActionStyle()).help("転送（F）")
                 }
                 HStack(spacing: 4) {
                     reply
                     Menu {
-                        Button("全員に返信") { model.startReply(.replyAll) }
-                        Button("転送") { model.startReply(.forward) }
+                        Button("全員に返信") { model.startReply(.replyAll, to: thread.id) }
+                        Button("転送") { model.startReply(.forward, to: thread.id) }
                     } label: { Image(systemName: "chevron.down") }
                         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().frame(width: 24, height: 32).help("全員に返信、転送").accessibilityLabel("全員に返信、転送")
                 }
@@ -577,7 +585,7 @@ private struct Reader: View {
         }
     }
     private var reply: some View {
-        Button { model.startReply() } label: { ActionLabel(title: "返信", icon: "arrowshape.turn.up.left") }.buttonStyle(ActionStyle()).help("返信（R）")
+        Button { model.startReply(to: thread.id) } label: { ActionLabel(title: "返信", icon: "arrowshape.turn.up.left") }.buttonStyle(ActionStyle()).help("返信（R）")
     }
 }
 
@@ -620,14 +628,14 @@ struct ClaudeBar: View {
                 .background(Color.white, in: RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(focused ? Theme.accent : Theme.border, lineWidth: focused ? 2 : 1))
                 if writing, blank, !text.isEmpty {
-                    Menu("直し方") { ForEach(Self.fixes, id: \.self) { fix in Button(fix) { model.ask(.rewrite, wish: fix) } } }.fixedSize()
+                    Menu("直し方") { ForEach(Self.fixes, id: \.self) { fix in Button(fix) { model.ask(.rewrite, wish: fix, about: key) } } }.fixedSize()
                 } else if writing, blank, !key.account.isEmpty {
                     Button(ClaudeRequest.reply.title) { ask(.reply) }.buttonStyle(ActionStyle())
                 }
             }
             status
         }
-        .onChange(of: model.claudeFocus) { focused = true }
+        .onChange(of: model.claudeFocus) { if model.claudeFocus.key == key { focused = true } }
     }
 
     private static let fixes = ["短く", "丁寧に", "やわらかく", "誤字を直す"]
@@ -655,7 +663,7 @@ struct ClaudeBar: View {
         ask(!writing ? .free : text.isEmpty ? (key.account.isEmpty ? .compose : .reply) : .rewrite)
     }
     private func ask(_ request: ClaudeRequest) {
-        model.ask(request, wish: wish)
+        model.ask(request, wish: wish, about: key)
         wish = ""
     }
 }

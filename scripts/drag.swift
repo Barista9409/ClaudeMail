@@ -1,17 +1,25 @@
-// 自動テスト用。本物のマウスと同じように、ある点から別の点へドラッグする。引数は x1 y1 x2 y2（画面の左上が原点）。
+// 自動テスト用。本物のマウスと同じように、ある点から別の点へドラッグする。引数は x1 y1 x2 y2（画面の左上が原点）。同じ点ならダブルクリックする。
 import CoreGraphics
 import Foundation
 
 let n = CommandLine.arguments.dropFirst().compactMap(Double.init)
 let (from, to) = (CGPoint(x: n[0], y: n[1]), CGPoint(x: n[2], y: n[3]))
-func post(_ type: CGEventType, _ at: CGPoint) {
+func post(_ type: CGEventType, _ at: CGPoint, _ clicks: Int64 = 1) {
     let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: at, mouseButton: .left)
-    event?.setIntegerValueField(.mouseEventClickState, value: 1)
+    event?.setIntegerValueField(.mouseEventClickState, value: clicks)
     event?.post(tap: .cghidEventTap)
     usleep(30_000)
 }
 post(.mouseMoved, from)
 usleep(300_000)
+if from == to {
+    for clicks in 1...2 {
+        post(.leftMouseDown, from, Int64(clicks))
+        post(.leftMouseUp, from, Int64(clicks))
+        usleep(60_000)
+    }
+    exit(0)
+}
 post(.leftMouseDown, from)
 usleep(200_000)
 for i in 1...30 {

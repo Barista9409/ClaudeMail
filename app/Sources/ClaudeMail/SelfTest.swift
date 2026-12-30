@@ -44,6 +44,16 @@ enum SelfTest {
             await pause(1)
             shoot("read")
 
+            // ダブルクリックで、1 通だけの窓を開く。
+            await drag("open", from: "row:news", to: "row:news")
+            await until { model.windows[news] != nil && model.full[news] != nil }
+            await pause(2)
+            shoot("mail-window", window: model.windows[news])
+            model.windows[news]?.close()
+            await until { model.windows.isEmpty }
+            model.select(wallpaper)
+            await until { model.selected?.id == wallpaper }
+
             // 本物のマウスで、一覧から左のラベルへ引きずる。
             let trip = ThreadKey(account: "hana@example.com", id: "trip")
             await drag("mail", from: "row:trip", to: "folder:住まい")
@@ -76,6 +86,17 @@ enum SelfTest {
                 await drag("event", from: "event:定例会議", to: "event:定例会議", down: 1)
                 await until { model.calendar.events.first { $0.title == "定例会議" }?.start == old.start.addingTimeInterval(3600) }
             }
+            // カレンダーだけの窓を開き、元の窓はメールに戻る。
+            model.openCalendarWindow()
+            await until { model.calendarWindow != nil && model.screen == .mail && !model.calendar.loading }
+            await pause(1)
+            shoot("calendar-window", window: model.calendarWindow)
+            model.showCalendar()
+            precondition(model.screen == .mail)
+            model.calendarWindow?.close()
+            await until { model.calendarWindow == nil }
+            model.showCalendar()
+            await until { model.screen == .calendar }
             model.calendar.mode = .month
             await pause(2)
             shoot("month")

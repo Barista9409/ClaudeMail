@@ -25,8 +25,9 @@ struct ClaudeMailApp: App {
                 Button("新しいメールを確かめる") { delegate.model.refresh(quiet: false) }.keyboardShortcut("r")
             }
             CommandGroup(before: .toolbar) {
-                Button("メール") { delegate.model.screen = .mail }.keyboardShortcut("1")
-                Button("カレンダー") { delegate.model.screen = .calendar }.keyboardShortcut("2")
+                Button("メール") { delegate.model.showMail() }.keyboardShortcut("1")
+                Button("カレンダー") { delegate.model.showCalendar() }.keyboardShortcut("2")
+                Button("カレンダーを新しいウインドウで開く") { delegate.model.openCalendarWindow() }.keyboardShortcut("2", modifiers: [.command, .shift])
                 Button("メールを検索") { delegate.model.focusSearch() }.keyboardShortcut("f")
             }
             CommandGroup(replacing: .help) { Button("キー操作の一覧") { delegate.model.notice = Keys.help } }
@@ -37,6 +38,15 @@ struct ClaudeMailApp: App {
                 ForEach(ClaudeRequest.buttons.filter { $0 != .reply }, id: \.self) { r in Button(r.title) { delegate.model.ask(r) } }
             }
         }
+        WindowGroup("メール", id: "mail", for: ThreadKey.self) { $key in
+            if let key { MailWindow(key: key).environmentObject(delegate.model) }
+        }
+        .defaultSize(width: 900, height: 760)
+        .restorationBehavior(.disabled)
+        Window("カレンダー", id: "calendar") { CalendarWindow().environmentObject(delegate.model) }
+            .defaultSize(width: 1100, height: 780)
+            .restorationBehavior(.disabled)
+            .defaultLaunchBehavior(.suppressed)
         Settings { SettingsView().environmentObject(delegate.model) }
     }
 }

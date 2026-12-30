@@ -2,7 +2,10 @@ import ClaudeMailCore
 import SwiftUI
 
 struct CalendarView: View {
+    @EnvironmentObject var model: AppModel
     @ObservedObject var calendar: CalendarModel
+    /// カレンダーだけの窓では、左の欄がないので、追加と表示の切り替えも上に置く。
+    var alone = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -25,6 +28,17 @@ struct CalendarView: View {
             Spacer()
             if calendar.loading { ProgressView().controlSize(.small) }
             IconButton(title: "予定を読み直す（⌘R）", icon: "arrow.clockwise") { calendar.reload() }
+            if alone {
+                Menu("カレンダー") {
+                    ForEach(calendar.calendars) { c in
+                        Toggle("\(c.name)（\(model.label(c.account))）", isOn: Binding(get: { calendar.isShown(c) }, set: { _ in calendar.toggle(c) }))
+                    }
+                }
+                .fixedSize().help("表示するカレンダーを選ぶ")
+                Button { calendar.new() } label: { ActionLabel(title: "予定を追加", icon: "plus") }.buttonStyle(ActionStyle())
+            } else {
+                IconButton(title: "新しいウインドウで開く", icon: "macwindow.badge.plus") { model.openCalendarWindow() }
+            }
             Picker("表示", selection: $calendar.mode) { ForEach(CalendarModel.Mode.allCases, id: \.self) { Text($0.rawValue).tag($0) } }
                 .pickerStyle(.segmented).labelsHidden().frame(width: 120)
         }

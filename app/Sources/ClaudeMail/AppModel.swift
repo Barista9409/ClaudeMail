@@ -1,5 +1,6 @@
 import AppKit
 import ClaudeMailCore
+import SwiftUI
 
 @MainActor
 final class AppModel: ObservableObject {
@@ -30,10 +31,18 @@ final class AppModel: ObservableObject {
     private var anchor: ThreadKey?
     /// 値が変わるたびに、検索欄や Claude への入力欄へ移る。
     @Published private(set) var searchFocus = 0
-    @Published private(set) var claudeFocus = 0
-    @Published var notice: Notice?
+    @Published private(set) var claudeFocus = Focus()
+    struct Focus: Equatable { var key: ThreadKey?; var count = 0 }
+    var notice: Notice? { didSet { if let notice { present(notice) } } }
+    private var alert: NSAlert?
     @Published var toast: Toast?
     @Published private(set) var loading = false
+
+    // 別の窓
+    /// 1 通だけで開いている窓。
+    @Published private(set) var windows: [ThreadKey: NSWindow] = [:]
+    @Published private(set) var calendarWindow: NSWindow?
+    var opener: OpenWindowAction?
 
     // メール
     @Published private(set) var lists: [String: List] = [:]
@@ -127,12 +136,67 @@ final class AppModel: ObservableObject {
         accountsChanged()
         updater.prepare = { [weak self] in await self?.finish() }
         updater.vault = { [weak self] in self?.vault ?? Vault() }
+        NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { [weak self] note in
+            guard let window = note.object as? NSWindow else { return }
+            MainActor.assumeIsolated { self?.closed(window) }
+        }
         poll = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refresh(quiet: true) }
         }
     }
 
     func stop() { server?.stop() }
+
+    // MARK: 窓
+
+    /// 知らせは、今使っている窓に出す。
+    private func present(_ notice: Notice) {
+        DispatchQueue.main.async { [self] in
+            let new = alert ?? NSAlert()
+            new.messageText = notice.title
+            new.informativeText = notice.detail
+            guard alert == nil else { return new.layout() }
+            guard let window = NSApp.keyWindow ?? NSApp.windows.first(where: { $0.isVisible && $0.canBecomeKey }) else { new.runModal(); return }
+            alert = new
+            new.beginSheetModal(for: window) { [weak self] _ in self?.alert = nil }
+        }
+    }
+
+    /// いちばん前が 1 通だけの窓なら、そのメール。
+    var frontMail: ThreadKey? { NSApp.keyWindow.flatMap { front in windows.first { $0.value === front }?.key } }
+    /// メニューやキー操作の相手。
+    private var current: ThreadKey? {
+        if let key = frontMail { return key }
+        return screen == .mail && picked.isEmpty ? newKey ?? selected?.id : nil
+    }
+
+    func openWindow(_ key: ThreadKey) {
+        if full[key] == nil { load(key) }
+        opener?(id: "mail", value: key)
+    }
+    func opened(_ key: ThreadKey, in window: NSWindow) {
+        guard windows[key] !== window else { return }
+        windows[key] = window
+        if full[key] == nil { load(key) }
+    }
+
+    func showCalendar() {
+        if let calendarWindow { calendarWindow.makeKeyAndOrderFront(nil) } else { screen = .calendar; showMain() }
+    }
+    func showMail() { screen = .mail; showMain() }
+    /// カレンダーを別の窓に出したら、元の窓はメールに戻す。
+    func openCalendarWindow() { screen = .mail; opener?(id: "calendar") }
+    func openedCalendar(in window: NSWindow) {
+        guard calendarWindow !== window else { return }
+        calendarWindow = window
+        calendar.reload()
+    }
+    private func showMain() { opener?(id: "main") }
+
+    private func closed(_ window: NSWindow) {
+        if let key = windows.first(where: { $0.value === window })?.key { windows[key] = nil }
+        if calendarWindow === window { calendarWindow = nil }
+    }
 
     func fail(_ title: String, _ error: Error) {
         if error is CancellationError { return }
@@ -212,6 +276,7 @@ final class AppModel: ObservableObject {
         if filter == email { filter = nil }
         if case .label(email, _, _) = folder { folder = .system("INBOX") }
         if selectedID?.account == email { selectedID = nil }
+        for (key, window) in windows where key.account == email { window.close() }
         accountsChanged()
     }
 
@@ -270,7 +335,7 @@ final class AppModel: ObservableObject {
         unselect()
         reload()
     }
-    func focusSearch() { screen = .mail; searchFocus += 1 }
+    func focusSearch() { showMail(); searchFocus += 1 }
     private func unselect() { selectedID = nil; picked = []; anchor = nil }
 
     func reload() {
@@ -292,7 +357,7 @@ final class AppModel: ObservableObject {
         for a in accounts {
             Task { if let new = try? await gmail(a.email).labels() { labels[a.email] = new } }
         }
-        if screen == .calendar { calendar.reload() }
+        if screen == .calendar || calendarWindow != nil { calendar.reload() }
     }
 
     private func loadFirst(_ email: String, _ folder: Folder, _ query: String, _ now: Int, _ quiet: Bool) async {
@@ -310,7 +375,9 @@ final class AppModel: ObservableObject {
             }
             lists[email] = list
             errors[email] = nil
-            if let key = selectedID, key.account == email, let new = page.threads.first(where: { $0.id == key }), full[key]?.historyID != new.historyID { load(key) }
+            for key in Set(windows.keys).union([selectedID].compactMap { $0 }) where key.account == email {
+                if let new = page.threads.first(where: { $0.id == key }), full[key]?.historyID != new.historyID { load(key) }
+            }
         } catch {
             guard now == generation, !(error is CancellationError) else { return }
             errors[email] = error as? GoogleError ?? GoogleError(error.localizedDescription)
@@ -381,14 +448,14 @@ final class AppModel: ObservableObject {
             do {
                 let thread = try await gmail(key.account).thread(key.id)
                 full[key] = thread
-                guard selectedID == key else { return }
+                guard selectedID == key || windows[key] != nil else { return }
                 if thread.unread { change([key], remove: ["UNREAD"]) }
                 // 下書きの一覧から開いたら、すぐ続きを書けるようにする。
                 if opening, folder == .system("DRAFT"), let last = thread.messages.last(where: \.isDraft) {
                     if outgoing[key] == nil { resume(last, in: thread) } else { composing.insert(key) }
                 }
             } catch {
-                if selectedID == key { fail("メールを開けませんでした", error) }
+                if selectedID == key || windows[key] != nil { fail("メールを開けませんでした", error) }
             }
         }
     }
@@ -430,7 +497,10 @@ final class AppModel: ObservableObject {
             return change.isEmpty ? nil : (key, change)
         }
         guard !jobs.isEmpty else { return }
-        leave(jobs)
+        let front = frontMail.flatMap { keys == [$0] ? $0 : nil }
+        leave(jobs, openNext: front == nil)
+        // 1 通だけの窓で片づけたら、その窓は閉じる。
+        if let front, place != .inbox { windows[front]?.close() }
         Task {
             do {
                 try await carry(jobs)
@@ -461,7 +531,7 @@ final class AppModel: ObservableObject {
     }
 
     /// 今の場所からなくなるものを一覧から外し、開いていたメールなら次を開く。
-    private func leave(_ jobs: [(key: ThreadKey, change: LabelChange)]) {
+    private func leave(_ jobs: [(key: ThreadKey, change: LabelChange)], openNext: Bool) {
         let ids = visibleThreads.map(\.id)
         for job in jobs { apply(job.key, add: job.change.add, remove: job.change.remove) }
         let gone = Set(jobs.map(\.key).filter { key in thread(key).map { !scope.holds($0.labels) } ?? true })
@@ -474,7 +544,7 @@ final class AppModel: ObservableObject {
         let last = ids.lastIndex(where: gone.contains) ?? 0
         selectedID = nil
         // まとめて片づけた後は、勝手に次を開いて既読にしない。
-        if !wasMany, let next = ids[safe: last + 1] ?? ids[safe: last - 1] { select(next) }
+        if openNext, !wasMany, let next = ids[safe: last + 1] ?? ids[safe: last - 1] { select(next) }
     }
 
     func download(_ file: MailAttachment, account: String) {
@@ -517,7 +587,7 @@ final class AppModel: ObservableObject {
 
     func composeNew() {
         guard let account = filter ?? accounts.first?.email else { return }
-        screen = .mail
+        showMail()
         picked = []
         if let open = outgoing.keys.first(where: { $0.account.isEmpty }) { newKey = open; return }
         let key = ThreadKey(account: "", id: UUID().uuidString)
@@ -525,8 +595,8 @@ final class AppModel: ObservableObject {
         newKey = key
     }
 
-    func startReply(_ kind: Outgoing.Kind = .reply) {
-        guard newKey == nil, picked.isEmpty, let thread = selected, let message = thread.latest else { return }
+    func startReply(_ kind: Outgoing.Kind = .reply, to key: ThreadKey? = nil) {
+        guard let thread = (key ?? current).flatMap({ full[$0] }), let message = thread.latest else { return }
         let key = thread.id
         guard sending[key] == nil else { toast = Toast(text: "前の返信を送っています。少し待ってください"); return }
         if outgoing[key] == nil { outgoing[key] = Outgoing(kind, to: message, in: thread) }
@@ -690,7 +760,7 @@ final class AppModel: ObservableObject {
             draftIDs[key] = nil
             sending[key] = nil
             toast = Toast(text: "送信しました")
-            if selectedID == key { load(key) }
+            if selectedID == key || windows[key] != nil { load(key) }
             refresh(quiet: true)
         } catch {
             sending[key] = nil
@@ -721,20 +791,20 @@ final class AppModel: ObservableObject {
     func handOff(_ key: ThreadKey, id: String? = nil) -> String { handoffs.issue(key, id: id) }
 
     func focusClaude() {
-        guard screen == .mail, picked.isEmpty, newKey != nil || selected != nil else { return }
-        claudeFocus += 1
+        guard let key = current else { return }
+        claudeFocus = Focus(key: key, count: claudeFocus.count + 1)
     }
 
     /// 続きで頼んだ内容。新しいチャットで頼み直すときに使う。
     @Published private(set) var continuedAsk: (key: ThreadKey, request: ClaudeRequest, wish: String)?
 
     func askAnew() {
-        guard let last = continuedAsk, last.key == newKey ?? selectedID else { return }
-        ask(last.request, wish: last.wish, anew: true)
+        guard let last = continuedAsk else { return }
+        ask(last.request, wish: last.wish, about: last.key, anew: true)
     }
 
-    func ask(_ request: ClaudeRequest, wish: String = "", anew: Bool = false) {
-        guard screen == .mail, picked.isEmpty, let key = newKey ?? selected?.id, let thread = handedThread(key) else { return }
+    func ask(_ request: ClaudeRequest, wish: String = "", about key: ThreadKey? = nil, anew: Bool = false) {
+        guard let key = key ?? current, let thread = handedThread(key) else { return }
         guard let claude = Self.claudeApp else {
             notice = Notice(title: "Claude Desktop が見つかりません", detail: "claude.com/download から Mac 版を入れて、ログインしてください。")
             return
@@ -786,10 +856,12 @@ final class AppModel: ObservableObject {
 
     /// 下書きが届いたら、確かめられるように ClaudeMail を前に出す。別のメールを見ている最中なら、知らせるだけにする。
     private func comeBack(to key: ThreadKey) {
-        guard (newKey ?? selectedID) != key || screen != .mail || !NSApp.isActive else { return }
+        let seen = windows[key]?.isKeyWindow == true || frontMail == nil && screen == .mail && (newKey ?? selectedID) == key
+        guard !seen || !NSApp.isActive else { return }
         let show = { [weak self] in
             guard let self else { return }
-            self.screen = .mail
+            if let window = self.windows[key] { return window.makeKeyAndOrderFront(nil) }
+            self.showMail()
             self.picked = []
             if key.account.isEmpty { self.newKey = key } else { self.newKey = nil; self.selectedID = key }
         }
