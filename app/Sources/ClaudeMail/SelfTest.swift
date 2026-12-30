@@ -420,6 +420,8 @@ enum SelfTest {
 
     /// 更新の通し試験。試験用の名前でキーチェーンに書き、入れ替えた版に引き継ぐ。
     private static func update(_ model: AppModel, _ port: String) {
+        // 入れ替わって開き直した新しい版。ここで書き直すと、引き継げたかを確かめられず、読むのとぶつかる。
+        guard Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String != "99.0.0" else { return }
         let updater = model.updater
         updater.feed = URL(string: "http://127.0.0.1:\(port)/latest.json")!
         updater.origin = "http://127.0.0.1:\(port)/"
