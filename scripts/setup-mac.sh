@@ -5,7 +5,7 @@
 set -euo pipefail
 NODE=v22.24.0
 NODE_SHA=3c50870c74752340f1413be9b5005f1b1d71dbbe8e1a890a9425568614a75b5b
-PLACE="$HOME/Developer/ClaudeMail"
+PLACE="$HOME/Claude/ClaudeMail"
 TOOLS="$HOME/Library/Application Support/ClaudeMail-dev"
 
 [ "$(uname -s) $(uname -m)" = "Darwin arm64" ] || { echo "Apple シリコンの Mac で実行してください。"; exit 1; }
