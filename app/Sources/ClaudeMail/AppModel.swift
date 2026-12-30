@@ -138,7 +138,9 @@ final class AppModel: ObservableObject {
     let calendar = CalendarModel()
     let updater = Updater()
 
-    static let folderURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    /// 自動テストでは、普段使っている ClaudeMail のファイルに触らないよう、別の場所にする。
+    static let folderURL = SelfTest.isOn ? ProcessInfo.processInfo.environment["CLAUDEMAIL_DIR"].map { URL(fileURLWithPath: $0, isDirectory: true) } ?? usualFolder : usualFolder
+    private static let usualFolder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("ClaudeMail", isDirectory: true)
 
     init() {

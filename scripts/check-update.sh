@@ -8,8 +8,11 @@ PORT=8766
 SERVICE=io.github.barista9409.mailer.test
 mkdir -p "$SHOTS" "$WORK/site" "$WORK/next" "$WORK/installed"
 APP="$WORK/installed/ClaudeMail.app"
-cp -R app/dist/ClaudeMail.app "$APP"
-cp -R app/dist/ClaudeMail.app "$WORK/next/"
+. scripts/test-copy.sh
+test_copy "$APP"
+test_copy "$WORK/next/ClaudeMail.app"
+export CLAUDEMAIL_DIR="$WORK/data"
+touch "$WORK/start"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString 99.0.0" "$WORK/next/ClaudeMail.app/Contents/Info.plist"
 codesign --force --sign - "$WORK/next/ClaudeMail.app"
 ditto -c -k --keepParent "$WORK/next/ClaudeMail.app" "$WORK/site/ClaudeMail.zip"
@@ -41,7 +44,7 @@ echo "確認なしの引き継ぎ：OK"
 
 # 更新で終わるときに落ちていないか。
 sleep 3
-if ls "$HOME"/Library/Logs/DiagnosticReports/ClaudeMail*.ips 2>/dev/null; then
-  cp "$HOME"/Library/Logs/DiagnosticReports/ClaudeMail*.ips "$SHOTS/"
+find "$HOME/Library/Logs/DiagnosticReports" -name 'ClaudeMail*.ips' -newer "$WORK/start" -exec cp {} "$SHOTS/" \; 2>/dev/null || true
+if ls "$SHOTS"/ClaudeMail*.ips 2>/dev/null; then
   echo "落ちた記録があります"; exit 1
 fi
