@@ -1096,8 +1096,10 @@ final class AppModel: ObservableObject {
 
     private func deliver(_ key: ThreadKey) async {
         guard sendTimers.removeValue(forKey: key) != nil, var mail = sending[key] else { return }
-        outbox = Toast(text: "送信しています…")
-        defer { outbox = nil }
+        // 続けて送った次のメールの「取り消す」は、消さずに残す。
+        let mine = Toast(text: "送信しています…")
+        if sendTimers.isEmpty { outbox = mine }
+        defer { if outbox?.id == mine.id { outbox = nil } }
         await saveTasks[key]?.value
         if mail.signature.isEmpty { mail.signature = await signature(mail.account) }
         do {
@@ -1128,6 +1130,8 @@ final class AppModel: ObservableObject {
     /// 済んだら true。残っているのにやめると、その文はなくなる。
     func finish() async -> Bool {
         for (key, timer) in sendTimers { timer.cancel(); await deliver(key) }
+        // もう送り始めているものは、終わるのを待つ。
+        for _ in 0..<100 where !sending.isEmpty { try? await Task.sleep(for: .milliseconds(200)) }
         for key in dirty { await saveDraft(key).value }
         return !hasUnfinished
     }

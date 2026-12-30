@@ -47,6 +47,7 @@ extension AppModel {
     /// 起動してから 1 回だけ、新しい送信済みメールの宛先を覚える。
     func learn(_ email: String) async {
         guard scanned.insert(email).inserted else { return }
+        Task.detached(priority: .background) { [cache] in cache.tidy(email) }
         do {
             for s in try await gmail(email).sentRecipients(skipping: contacts.scanned) { contacts.addSent(id: s.id, recipients: s.to, date: s.date, account: email) }
             if account(email) == nil { contacts.remove(account: email) }
