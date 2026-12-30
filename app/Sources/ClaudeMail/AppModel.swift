@@ -38,6 +38,10 @@ final class AppModel: ObservableObject {
     @Published var toast: Toast?
     @Published private(set) var loading = false
     private var listing: Task<Void, Never>?
+    /// 前に開いたフォルダーの一覧。開き直したときは、まずこれを出し、裏で新しくする。
+    private var shelves: [Folder: [String: List]] = [:]
+    /// いま出している一覧のフォルダー。検索の結果なら nil。
+    private var shelf: Folder?
 
     // 別の窓
     /// 1 通だけで開いている窓。
@@ -319,6 +323,7 @@ final class AppModel: ObservableObject {
         sessions[email] = nil
         forget(email)
         lists[email] = nil
+        for folder in Array(shelves.keys) { shelves[folder]?[email] = nil }
         labels[email] = nil
         errors[email] = nil
         full = full.filter { $0.key.account != email }
@@ -396,7 +401,9 @@ final class AppModel: ObservableObject {
     private func unselect() { selectedID = nil; picked = []; anchor = nil }
 
     func reload() {
-        lists = [:]
+        if let shelf { shelves[shelf] = lists }
+        shelf = searched.isEmpty ? scope : nil
+        lists = shelf.flatMap { shelves[$0] } ?? [:]
         refresh(quiet: false)
     }
 
@@ -430,6 +437,12 @@ final class AppModel: ObservableObject {
         do {
             let old = lists[email]
             let known = Dictionary((old?.threads ?? []).map { ($0.threadID, $0) }) { $1 }
+            // 初めて開くフォルダーは、上の数件だけ先に出す。読んだ分は使い回すので、二度読みにはならない。
+            if old == nil {
+                let top = try await gmail(email).list(folder, query: query, page: nil, max: 12)
+                guard now == generation else { return }
+                if !top.threads.isEmpty { lists[email] = List(threads: top.threads) }
+            }
             let page = try await gmail(email).list(folder, query: query, page: nil, known: known)
             guard now == generation else { return }
             var list = List(threads: page.threads, next: page.next)
@@ -550,6 +563,11 @@ final class AppModel: ObservableObject {
         full[key]?.setLabels(add: add, remove: remove)
         if let i = lists[key.account]?.threads.firstIndex(where: { $0.id == key }) {
             lists[key.account]?.threads[i].setLabels(add: add, remove: remove)
+        }
+        for folder in Array(shelves.keys) where folder != shelf {
+            guard let i = shelves[folder]?[key.account]?.threads.firstIndex(where: { $0.id == key }) else { continue }
+            shelves[folder]?[key.account]?.threads[i].setLabels(add: add, remove: remove)
+            if let labels = shelves[folder]?[key.account]?.threads[i].labels, !folder.holds(labels) { shelves[folder]?[key.account]?.threads.remove(at: i) }
         }
     }
 

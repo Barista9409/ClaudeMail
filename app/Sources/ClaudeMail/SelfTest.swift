@@ -98,6 +98,7 @@ enum SelfTest {
             shoot("archive")
             model.lastUndo?()
             model.open(.system("INBOX"))
+            precondition(!model.allThreads.isEmpty, "前に見た一覧が、すぐ出ていない")
             await until { model.visibleThreads.contains { $0.id == wallpaper } && model.visibleThreads.contains { $0.id == trip } }
             model.select(wallpaper)
             await until { model.selected?.id == wallpaper }

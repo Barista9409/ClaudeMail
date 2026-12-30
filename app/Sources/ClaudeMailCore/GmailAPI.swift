@@ -44,13 +44,13 @@ public struct GmailAPI: Sendable {
     }
 
     /// 前に読んだものと同じ版（historyId）なら、読み直さない。
-    public func list(_ folder: Folder, query: String, page: String?, known: [String: MailThread] = [:]) async throws -> Page {
+    public func list(_ folder: Folder, query: String, page: String?, known: [String: MailThread] = [:], max: Int? = nil) async throws -> Page {
         struct Reply: Decodable {
             struct Item: Decodable { var id: String; var historyId: String?; var snippet: String? }
             var threads: [Item]?
             var nextPageToken: String?
         }
-        var q: [(String, String)] = [("maxResults", folder == .system("INBOX") ? "40" : "25")]
+        var q: [(String, String)] = [("maxResults", String(max ?? (folder == .system("INBOX") ? 40 : 25)))]
         if let id = folder.labelID { q.append(("labelIds", id)) }
         if ["SPAM", "TRASH"].contains(folder.labelID) { q.append(("includeSpamTrash", "true")) }
         let search = [folder == .archive ? "-in:inbox -in:sent -in:drafts -in:chats" : "", query].filter { !$0.isEmpty }.joined(separator: " ")
