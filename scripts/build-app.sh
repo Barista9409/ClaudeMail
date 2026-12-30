@@ -11,6 +11,9 @@ APP=app/dist/ClaudeMail.app
 rm -rf app/dist
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$(cd app && swift build -c release --arch arm64 --show-bin-path)/ClaudeMail" "$APP/Contents/MacOS/"
+# 組み立てた Mac のフォルダ名（利用者の名前が入る）を残さない。
+strip -S "$APP/Contents/MacOS/ClaudeMail"
+if grep -aq "$HOME/" "$APP/Contents/MacOS/ClaudeMail"; then echo "注意：アプリの中に、この Mac のフォルダ名が残っています"; fi
 cp extension/ClaudeMail.mcpb "$APP/Contents/Resources/"
 ICONS=$(mktemp -d)/icon.iconset
 mkdir "$ICONS"
@@ -32,7 +35,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <key>CFBundleVersion</key><string>${BUILD_NUMBER:-1}</string>
 <key>CFBundleDevelopmentRegion</key><string>ja</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
-<key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
+<key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/><key>NSAllowsArbitraryLoadsInWebContent</key><true/></dict>
 <key>UTExportedTypeDeclarations</key><array><dict>
 <key>UTTypeIdentifier</key><string>io.github.barista9409.mailer.threads</string>
 <key>UTTypeConformsTo</key><array><string>public.data</string></array>

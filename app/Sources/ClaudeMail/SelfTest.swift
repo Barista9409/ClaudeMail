@@ -1,6 +1,7 @@
 import AppKit
 import ClaudeMailCore
 import SwiftUI
+import WebKit
 
 /// 自動テスト用。環境変数があるときだけ、手元の偽 Google につなぎ、決まった操作をして画面を画像に残す。
 /// 本物の Google と Keychain には触らない。
@@ -49,6 +50,20 @@ enum SelfTest {
             model.select(news)
             await pause(3)
             shoot("html")
+            // 止めていた画像を許すと、手元の画像も、本物の https の画像も出る。開き直しても出る。
+            model.trustImages("library@example.org")
+            await untilImages(2)
+            shoot("images")
+            model.select(wallpaper)
+            await until { model.selected?.id == wallpaper }
+            await pause(1)
+            model.select(news)
+            await untilImages(2)
+            // 「お知らせ」をまとめてアーカイブして、元に戻す。
+            model.clear(.notice, to: .archive)
+            await until { model.lastUndo != nil && names(.notice).isEmpty }
+            model.lastUndo?()
+            await until { names(.notice) == ["news", "trip"] }
             model.select(wallpaper)
             await until { model.selected?.id == wallpaper && model.selected?.unread == false }
             await pause(1)
@@ -316,6 +331,19 @@ enum SelfTest {
     private static func until(_ ready: () -> Bool, line: Int = #line) async {
         for _ in 0..<100 { if ready() { return }; await pause(0.2) }
         FileHandle.standardError.write(Data("時間切れ：SelfTest.swift の \(line) 行目\n".utf8))
+        shoot("timeout-\(line)")
+        exit(3)
+    }
+    /// 開いているメールの中で、実際に出ている画像の数。
+    private static func untilImages(_ count: Int, line: Int = #line) async {
+        @MainActor func web(_ view: NSView?) -> WKWebView? { (view as? WKWebView) ?? view?.subviews.lazy.compactMap(web).first }
+        var seen: Any?
+        for _ in 0..<75 {
+            seen = try? await web(main?.contentView)?.evaluateJavaScript("[...document.images].map(i => i.naturalWidth).join()")
+            if let widths = seen as? String, widths.split(separator: ",").filter({ $0 != "0" }).count == count { return }
+            await pause(0.2)
+        }
+        FileHandle.standardError.write(Data("画像が出ない（幅：\(String(describing: seen))）：SelfTest.swift の \(line) 行目\n".utf8))
         shoot("timeout-\(line)")
         exit(3)
     }

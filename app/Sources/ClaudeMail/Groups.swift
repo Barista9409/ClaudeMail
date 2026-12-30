@@ -44,6 +44,11 @@ extension AppModel {
         groups.read(thread, invite: open)
     }
 
+    /// グループの中の、いま一覧に出ているメールをまとめて片づける。
+    func clear(_ group: MailGroup, to place: Place) {
+        move(sections.first { $0.group == group }?.threads.map(\.id) ?? [], to: place)
+    }
+
     func regroup(_ keys: [ThreadKey], to group: MailGroup) {
         let threads = keys.compactMap(thread).filter { self.group($0) != group }
         guard !threads.isEmpty else { return }

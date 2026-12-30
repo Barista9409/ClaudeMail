@@ -362,6 +362,15 @@ private struct GroupHeader: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain).help(group.detail).accessibilityLabel("\(group.name)、\(count) 件").accessibilityValue(folded ? "たたんでいます" : "開いています")
+        .overlay(alignment: .trailing) {
+            if group == .notice || group == .broadcast, count > 0 {
+                HStack(spacing: 0) {
+                    IconButton(title: "「\(group.name)」の \(count) 件をまとめてアーカイブ", icon: "archivebox") { model.clear(group, to: .archive) }
+                    IconButton(title: "「\(group.name)」の \(count) 件をまとめてゴミ箱に入れる", icon: "trash") { model.clear(group, to: .trash) }
+                }
+                .foregroundStyle(Theme.sub).padding(.trailing, 6)
+            }
+        }
         .testSpot("group:\(group.name)")
     }
 }
@@ -536,7 +545,19 @@ private struct ThreadMenu: View {
         }
         Divider()
         Button("アーカイブ") { model.move(keys, to: .archive) }
+        SpamButton(keys: keys)
         Button("ゴミ箱に入れる") { model.move(keys, to: .trash) }
+    }
+}
+
+private struct SpamButton: View {
+    @EnvironmentObject var model: AppModel
+    var keys: [ThreadKey]
+
+    var body: some View {
+        if keys.allSatisfy({ model.thread($0)?.labels.contains("SPAM") == true }) {
+            Button("迷惑メールではない") { model.move(keys, to: .inbox) }
+        } else { Button("迷惑メールにする") { model.move(keys, to: .spam) } }
     }
 }
 
@@ -775,7 +796,10 @@ private struct MessageCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Button(action: toggle) { header }.buttonStyle(.plain)
-                .contextMenu { Button("このメールを印刷…") { model.printMail(message, account: thread.account) } }
+                .contextMenu {
+                    Button("このメールを印刷…") { model.printMail(message, account: thread.account) }
+                    SpamButton(keys: [thread.id])
+                }
             if open {
                 if let invite = model.invite(message) { InviteCard(invite: invite, account: thread.account) }
                 if message.unsubscribe != nil, !message.labels.contains("SPAM") {
@@ -811,7 +835,8 @@ private struct MessageCard: View {
                     if !message.labels.contains("SPAM") { Button("この差出人はいつも表示") { model.trustImages(message.from.email) }.buttonStyle(ActionStyle()) }
                 }
             }
-            HTMLView(html: html, images: images, allowRemote: remote)
+            // 画像を許したら、表示の部品ごと作り直す。同じ部品に読み直させると、止める設定が残ることがある。
+            HTMLView(html: html, images: images, allowRemote: remote).id(remote)
         } else {
             Text(Self.linked(message.text)).font(.system(size: 15)).lineSpacing(7).textSelection(.enabled).tint(Theme.accent)
                 .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)

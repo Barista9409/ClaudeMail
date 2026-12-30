@@ -36,7 +36,7 @@ function message({ id = `m${++seq}`, from, to, subject, text, html, date, labels
 const thread = (id, ...messages) => ({ id, historyId: String(++seq), messages });
 const IN = ["INBOX", "UNREAD"];
 
-function personal() {
+function personal(base) {
   const to = "はな <hana@example.com>";
   return {
     email: "hana@example.com", name: "はな", signature: "<div><b>はな</b><br>電話は夕方に</div>", filters: [{ id: "f1", criteria: { from: "library@example.org" }, action: { addLabelIds: ["STARRED"], removeLabelIds: ["SPAM"] } }], vacation: { enableAutoReply: false }, drafts: [], sent: [],
@@ -45,7 +45,7 @@ function personal() {
       thread("wallpaper", message({ id: "w1", from: "みどり内装 高橋 <midori@example.net>", to, subject: "壁紙張り替えのお見積もりと日程のご相談", date: at(0, 0, 20), labels: [...IN, "Label_1", "IMPORTANT"], file: "見積書.pdf",
         text: "いつもお世話になっております。みどり内装の高橋です。先日は現地確認のお時間をいただき、ありがとうございました。\n\nリビング（約24㎡）の壁紙張り替えは、税込 138,000 円です。作業は1日で終わります。\n\n日程は、1月15日（金）か1月22日（金）でご用意できます。1月8日（金）までに、ご希望の日をお知らせください。\n\nなお、家具の移動をご希望の場合は、別途 15,000 円を頂戴しております。\n\nどうぞよろしくお願いいたします。" })),
       thread("news", message({ id: "n1", from: "\"市立図書館, 本館\" <library@example.org>", to, subject: "予約資料の準備ができました", date: at(-1, 11, 5), labels: ["INBOX", "STARRED", "CATEGORY_UPDATES"], extra: [["List-Unsubscribe", "<mailto:stop@example.org?subject=stop>, <https://example.org/stop>"]],
-        html: "<html><head><style>p{color:#234}</style></head><body><h2>予約資料の準備ができました</h2><p>受け取り期限は<b>1月6日（水）</b>です。</p><table width=900><tr><td>休館日</td><td>12月30日&#12316;1月3日</td></tr></table><img src='https://tracker.example/x.png' width=200 height=80><p><a href='https://example.org/'>利用案内</a></p><script>document.body.innerHTML='だめ'</script></body></html>" })),
+        html: `<html><head><style>p{color:#234}</style></head><body><h2>予約資料の準備ができました</h2><p>受け取り期限は<b>1月6日（水）</b>です。</p><table width=900><tr><td>休館日</td><td>12月30日&#12316;1月3日</td></tr></table><img src='https://tracker.example/x.png' width=200 height=80><img src='${base}/picture.png' width=120><img src='https://raw.githubusercontent.com/Barista9409/ClaudeMail/HEAD/app/icon/icon.png' width=80><p><a href='https://example.org/'>利用案内</a></p><script>document.body.innerHTML='だめ'</script></body></html>` })),
       thread("trip", message({ from: "旅の宿 <yado@example.net>", to, subject: "ご予約内容の確認", date: at(-2, 9, 30), labels: ["INBOX", "Label_2"], text: "2月の宿泊を承りました。\n\n詳しくは https://example.net/reserve をご覧ください。" })),
       thread("old", message({ from: "はな <hana@example.com>", to: "写真クラブ <club@example.org>", subject: "新年会の出欠", date: at(-3, 18, 0), labels: ["SENT"], text: "参加します。" })),
       thread("insurance", message({ from: "あおぞら保険 <hoken@example.net>", to, subject: "保険の更新のお知らせ", date: at(-9, 10), labels: [], text: "更新の手続きは不要です。証券は郵送でお届けします。" })),
@@ -85,7 +85,7 @@ function work() {
 }
 
 export function start(port = 0) {
-  const users = [personal(), work()];
+  const users = [personal(`http://127.0.0.1:${port}`), work()];
   const codes = new Map();
   let signIns = 0, busyOnce = true;
   const server = createServer(async (req, res) => {
@@ -103,6 +103,7 @@ export function start(port = 0) {
         res.writeHead(302, { location: back });
         return res.end();
       }
+      if (url.pathname === "/picture.png") { res.writeHead(200, { "content-type": "image/png" }); return res.end(picture); }
       if (url.pathname === "/token") {
         const f = new URLSearchParams(raw.toString());
         if (f.get("client_id") !== "test-id" || f.get("client_secret") !== "test-secret") return send(401, { error: "invalid_client" });
