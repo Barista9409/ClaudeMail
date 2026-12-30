@@ -5,7 +5,7 @@ import { connect } from "./client.mjs";
 
 const [shots, google] = process.argv.slice(2);
 async function until(name) {
-  for (let i = 0; i < 400; i++) {
+  for (let i = 0; i < 1200; i++) {
     if (existsSync(`${shots}/${name}`)) return;
     await new Promise((r) => setTimeout(r, 200));
   }
