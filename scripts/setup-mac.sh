@@ -1,5 +1,5 @@
 #!/bin/bash
-# 自分の Mac で ClaudeMail を試験するための準備。何度実行してもよい。管理者のパスワードは使わない。
+# 自分の Mac で ClaudeMail を試験するための準備。続けて試験までする。途中で尋ねることはない。何度実行してもよい。管理者のパスワードは使わない。
 # ターミナルに貼る 1 行：
 #   bash -c "$(curl -fsSL https://raw.githubusercontent.com/Barista9409/ClaudeMail/HEAD/scripts/setup-mac.sh)"
 set -euo pipefail
@@ -41,8 +41,12 @@ fi
 echo "　Node.js $(node --version)"
 
 echo "4/4 試験に要る許可"
-swift "$PLACE/scripts/permissions.swift" || exit 1
+if ! swift "$PLACE/scripts/permissions.swift"; then
+  echo "　オンにするのを待っています。オンになったら、自動で先へ進みます。"
+  until swift "$PLACE/scripts/permissions.swift" --check; do sleep 3; done
+fi
 
 echo
-echo "準備ができました。次の 1 行で試験できます："
+echo "準備ができました。続けて試験をします。次からは、この 1 行だけで試験できます："
 echo "  $PLACE/scripts/test-mac.sh"
+exec "$PLACE/scripts/test-mac.sh"
