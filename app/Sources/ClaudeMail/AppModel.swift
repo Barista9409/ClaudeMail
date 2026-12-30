@@ -620,7 +620,8 @@ final class AppModel: ObservableObject {
                             guard now == generation else { return }
                             let ids = Set(lists[a.email]?.threads.map(\.threadID) ?? [])
                             lists[a.email]?.threads += page.threads.filter { !ids.contains($0.threadID) }
-                            (lists[a.email]?.more, lists[a.email]?.token) = (page.next != nil, page.next)
+                            lists[a.email]?.more = page.next != nil
+                            lists[a.email]?.token = page.next
                         }
                     }
                 } catch { fail("続きを読み込めませんでした", error); break }

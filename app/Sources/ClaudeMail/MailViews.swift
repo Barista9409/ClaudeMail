@@ -517,7 +517,6 @@ private struct MoveItems: View {
     var keys: [ThreadKey]
 
     var body: some View {
-        let labels = keys.reduce(into: Set<String>()) { $0.formUnion(model.thread($1)?.labels ?? []) }
         let accounts = Set(keys.map(\.account))
         if !keys.allSatisfy({ model.thread($0)?.labels.contains("INBOX") == true }) { Button("受信トレイ") { model.move(keys, to: .inbox) } }
         if accounts.count == 1, let account = accounts.first {
