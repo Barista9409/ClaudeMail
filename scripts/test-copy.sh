@@ -4,7 +4,7 @@ test_copy() {
   mkdir -p "$(dirname "$1")"
   cp -R app/dist/ClaudeMail.app "$1"
   /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $TEST_ID" "$1/Contents/Info.plist"
-  codesign --force --sign - "$1"
+  codesign --force --options runtime --sign - "$1"
   # 前の試験の設定が残っていると、結果が変わる。
   defaults delete $TEST_ID >/dev/null 2>&1 || true
 }

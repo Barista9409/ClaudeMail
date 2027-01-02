@@ -23,7 +23,14 @@ final class AppModel: ObservableObject {
     @Published var screen = Screen.mail {
         didSet { if screen != oldValue { NSApp.keyWindow?.makeFirstResponder(nil) } }
     }
-    @Published var sidebar = UserDefaults.standard.object(forKey: "sidebar") as? Bool ?? true { didSet { UserDefaults.standard.set(sidebar, forKey: "sidebar") } }
+    @Published var sidebar = UserDefaults.standard.object(forKey: "sidebar") as? Bool ?? true { didSet { if !folding { UserDefaults.standard.set(sidebar, forKey: "sidebar") } } }
+    private var folding = false, wasOpen = false
+    /// 窓が狭い間は左の欄をしまい、広げたら戻す。返信や送信のボタンが、窓の外に出ないようにする。
+    func fold(_ narrow: Bool) {
+        folding = true
+        if narrow { wasOpen = sidebar; if sidebar { sidebar = false } } else if wasOpen { sidebar = true; wasOpen = false }
+        folding = false
+    }
     @Published var folder = Folder.system("INBOX")
     @Published var filter: String?
     @Published var query = ""
@@ -107,7 +114,11 @@ final class AppModel: ObservableObject {
     var sweeping: Task<Void, Never>?
     private var dirty: Set<ThreadKey> = []
     private var saveTimers: [ThreadKey: Task<Void, Never>] = [:]
-    private var saveTasks: [ThreadKey: Task<Void, Never>] = [:]
+    /// 送り主を変えた回数。前のアカウントへの保存が後から終わったとき、それと分かるようにする。
+    private var turns: [ThreadKey: Int] = [:]
+    /// 元のメールの添付を付けている途中の仕事。
+    private var attachJobs: [ThreadKey: (id: UUID, task: Task<Void, Never>, message: MailMessage, files: Bool)] = [:]
+    private(set) var saveTasks: [ThreadKey: Task<Void, Never>] = [:]
     private var sendTimers: [ThreadKey: Task<Void, Never>] = [:]
 
     // Claude
@@ -242,13 +253,14 @@ final class AppModel: ObservableObject {
         calendar.cache = cache
         calendar.tell = { [weak self] in self?.toast = Toast(text: $0) }
         startExtras()
-        do { vault = try store.load() } catch { fail("Google のログイン情報を読めませんでした", error) }
+        URLCache.shared.removeAllCachedResponses()
+        do { vault = try store.load(); vaultRead = true } catch { fail("Google のログイン情報を読めませんでした", error) }
         accountsChanged()
         updater.prepare = { [weak self] in
             guard let self, await !self.finish() else { return true }
-            return Self.leaveAnyway()
+            return self.leaveAnyway()
         }
-        updater.vault = { [weak self] in self?.vault ?? Vault() }
+        updater.vault = { [weak self] in self?.vaultRead == true ? self?.vault : nil }
         NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { [weak self] note in
             guard let window = note.object as? NSWindow else { return }
             MainActor.assumeIsolated { self?.closed(window) }
@@ -328,7 +340,10 @@ final class AppModel: ObservableObject {
     func account(_ email: String) -> Account? { accounts.first { $0.email == email } }
     func label(_ email: String) -> String { account(email)?.label ?? email }
 
+    /// ログイン情報を読めているか。読めないまま書くと、前のアカウントが全部消える。
+    private var vaultRead = false
     private func save(_ change: (inout Vault) -> Void) throws {
+        if !vaultRead { vault = try store.load(); vaultRead = true }
         var new = vault
         change(&new)
         try store.save(new)
@@ -816,8 +831,20 @@ final class AppModel: ObservableObject {
     /// 失敗したら、画面だけ変わったままにならないよう、Gmail から読み直す。
     private func undone(_ keys: [ThreadKey], _ title: String, _ error: Error) {
         fail(title, error)
-        for (email, some) in Dictionary(grouping: keys, by: \.account) { stores[email]?.distrust(some.map(\.id)) }
-        refresh(quiet: true)
+        Task {
+            for (email, some) in Dictionary(grouping: keys, by: \.account) {
+                // 一覧から外した行は、先頭を読み直しただけでは戻らない。1 件ずつ読んで戻す。
+                do {
+                    let api = try gmail(email)
+                    var back: [MailThread] = []
+                    for (id, thread) in try await inOrder(some.map(\.id), { id in (id, try await api.summary(id, version: nil)) }) {
+                        if let thread { stores[email]?.put(thread); back.append(thread) } else { stores[email]?.drop(id) }
+                    }
+                    settle(email, back, [])
+                } catch { stores[email]?.distrust(some.map(\.id)) }
+            }
+            refresh(quiet: true)
+        }
     }
     private func recount(_ keys: [ThreadKey], _ changed: Set<String>) {
         for (email, some) in Dictionary(grouping: keys, by: \.account) {
@@ -889,13 +916,17 @@ final class AppModel: ObservableObject {
 
     func move(_ keys: [ThreadKey], to place: Place) {
         // 下書きの一覧では、受け取ったメールまで捨てないよう、下書きだけを移す。
+        // メールだけの窓から頼まれたときは、主な窓で何を見ているかに左右されないようにする。
+        let front = frontMail.flatMap { keys == [$0] ? $0 : nil }
+        let scope = front == nil ? scope : .all
         if place == .trash, scope == .system("DRAFT") {
             let drafts = keys.flatMap { key in (thread(key)?.live ?? []).filter(\.isDraft).map { (thread: key, message: $0.id) } }
             guard !drafts.isEmpty, drafts.count == 1 || Self.sureToTrash(drafts.count) else { return }
+            let open = draftIDs
             for key in keys where outgoing[key] != nil { close(key); draftIDs[key] = nil }
             if let id = selectedID, keys.contains(id) { selectedID = nil }
             picked = []
-            return trashDrafts(drafts)
+            return trashDrafts(drafts, open: open)
         }
         var keys = keys
         if case .label(let account, _, let name) = place {
@@ -911,7 +942,15 @@ final class AppModel: ObservableObject {
             return change.isEmpty ? nil : (key, change)
         }
         guard !jobs.isEmpty else { return }
-        let front = frontMail.flatMap { keys == [$0] ? $0 : nil }
+        // 検索の結果は控えから作り直せないので、外す行を覚えておく。
+        let (words, rows) = (searched, searched.isEmpty ? [] : jobs.compactMap { job in lists[job.key.account]?.threads.first { $0.id == job.key } })
+        let putBack = { [weak self] in
+            guard let self, !words.isEmpty, self.searched == words else { return }
+            for row in rows where self.lists[row.account]?.threads.contains(where: { $0.id == row.id }) == false {
+                self.lists[row.account]?.threads.append(row)
+                self.lists[row.account]?.threads.sort { ($0.date, $0.threadID) > ($1.date, $1.threadID) }
+            }
+        }
         leave(jobs, openNext: front == nil)
         // 検索中は、移した行も一覧に残る。選んだままにすると、次に選んだものと一緒にまた動いてしまう。
         if place != .starred, !picked.isEmpty, picked.isSubset(of: keys) { unselect() }
@@ -924,6 +963,7 @@ final class AppModel: ObservableObject {
             self.lastUndo = nil
             for job in jobs { self.apply(job.key, add: job.change.remove, remove: job.change.add) }
             Set(jobs.map(\.key.account)).forEach(self.publish)
+            putBack()
             Task {
                 guard (try? await work.value) != nil else { return }
                 do { try await self.carry(jobs.map { ($0.key, $0.change.reversed) }) } catch { self.undone(jobs.map(\.key), "元に戻せませんでした", error) }
@@ -937,6 +977,7 @@ final class AppModel: ObservableObject {
             do { try await work.value } catch {
                 if toast?.id == note.id { toast = nil }
                 lastUndo = nil
+                putBack()
                 undone(jobs.map(\.key), "移せませんでした", error)
             }
         }
@@ -1065,22 +1106,29 @@ final class AppModel: ObservableObject {
     private func attachOriginals(_ message: MailMessage, _ key: ThreadKey, files: Bool) {
         let pictures = Outgoing.quotedImages(message)
         guard !pictures.isEmpty || files && !message.attachments.isEmpty else { return }
+        attachJobs[key]?.task.cancel()
         attaching.insert(key)
-        Task {
-            defer { attaching.remove(key) }
+        let id = UUID()
+        let task = Task {
+            defer { if attachJobs[key]?.id == id { attachJobs[key] = nil; attaching.remove(key) } }
             do {
+                // 途中で破棄されたら、次に書くメールへ混ざらないよう、そろってから一度に付ける。
+                var images: [String: DraftImage] = [:], added: [OutgoingFile] = []
                 for image in pictures {
                     let data = try await picture(image, message, key.account)
-                    outgoing[key]?.quoteImages[image.contentID] = DraftImage(type: image.type, data: data)
+                    images[image.contentID] = DraftImage(type: image.type, data: data)
                 }
-                guard files else { return }
-                for file in message.attachments {
+                for file in files ? message.attachments : [] {
                     let data = try await attachment(file, key.account)
-                    outgoing[key]?.files.append(OutgoingFile(name: file.name, type: file.type, data: data))
+                    added.append(OutgoingFile(name: file.name, type: file.type, data: data))
                 }
-                if outgoing[key] != nil { touch(key) }
-            } catch { fail("元のメールの添付を付けられませんでした", error) }
+                guard !Task.isCancelled, outgoing[key] != nil else { return }
+                outgoing[key]?.quoteImages.merge(images) { $1 }
+                outgoing[key]?.files += added
+                if files { touch(key) }
+            } catch { if !Task.isCancelled { fail("元のメールの添付を付けられませんでした", error) } }
         }
+        attachJobs[key] = (id, task, message, files)
     }
 
     /// Gmail に保存してある下書きの続きを書く。
@@ -1136,12 +1184,15 @@ final class AppModel: ObservableObject {
     func changeSender(_ key: ThreadKey, to email: String) {
         guard let old = outgoing[key]?.account, old != email else { return }
         saveTimers[key]?.cancel()
-        dirty.remove(key)
+        // すぐに切り替える。待ってからでは、その間に送ると前のアカウントから出てしまう。
+        turns[key, default: 0] += 1
+        let (running, draft) = (saveTasks[key], draftIDs.removeValue(forKey: key))
+        edit(key) { $0.account = email }
+        sign(key)
+        guard let draft else { return }
         Task {
-            await saveTasks[key]?.value
-            if let id = draftIDs.removeValue(forKey: key) { try? await gmail(old).deleteDraft(id) }
-            edit(key) { $0.account = email }
-            sign(key)
+            await running?.value
+            try? await gmail(old).deleteDraft(draft)
         }
     }
 
@@ -1164,17 +1215,22 @@ final class AppModel: ObservableObject {
             await before?.value
             guard dirty.contains(key), let mail = outgoing[key] else { return }
             dirty.remove(key)
+            let turn = turns[key]
             do {
                 let api = try gmail(mail.account)
                 if !mail.isWorthSaving {
                     if let id = draftIDs.removeValue(forKey: key) { try await api.deleteDraft(id) }
                 } else {
                     let mime = await mail.mime(senderName: sender(mail.account).name, final: false)
-                    do {
-                        draftIDs[key] = try await api.saveDraft(mime, thread: mail.threadID, id: draftIDs[key])
-                    } catch let e as GoogleError where e.kind == .notFound && draftIDs[key] != nil {
-                        draftIDs[key] = try await api.saveDraft(mime, thread: mail.threadID, id: nil)
+                    guard turn == turns[key] else { return }
+                    let old = draftIDs[key], id: String
+                    do { id = try await api.saveDraft(mime, thread: mail.threadID, id: old) } catch let e as GoogleError where e.kind == .notFound && old != nil {
+                        guard turn == turns[key] else { return }
+                        id = try await api.saveDraft(mime, thread: mail.threadID, id: nil)
                     }
+                    // 保存の途中で送り主が変わった。前のアカウントに残さない。
+                    guard turn == turns[key] else { try? await api.deleteDraft(id); return }
+                    draftIDs[key] = id
                     if !dirty.contains(key) { saved[key] = "Gmail の下書きに保存しました" }
                 }
             } catch {
@@ -1188,19 +1244,32 @@ final class AppModel: ObservableObject {
 
     func discard(_ key: ThreadKey) {
         guard let mail = outgoing[key] else { return }
+        let job = attachJobs[key]
         close(key)
         Task {
             await saveTasks[key]?.value
             guard let id = draftIDs.removeValue(forKey: key) else { return }
             do { try await gmail(mail.account).deleteDraft(id) } catch let e as GoogleError where e.kind == .notFound {} catch {
-                fail("下書きが Gmail に残っています。「下書き」から消してください", error)
+                fail("下書きが Gmail に残っています。「下書き」から削除してください", error)
             }
+            refresh(quiet: true)
         }
-        toast = Toast(text: "下書きを破棄しました", button: "元に戻す") { [weak self] in self?.bringBack(key, mail) }
+        let undo = { [weak self] in
+            guard let self else { return }
+            self.lastUndo = nil
+            // もう別の文を書き始めていたら、上書きしない。
+            guard self.outgoing[key] == nil else { self.notice = Notice(title: "元に戻せませんでした", detail: "同じメールに、別の返信を書いています。"); return }
+            self.bringBack(key, mail)
+            if let job { self.attachOriginals(job.message, key, files: job.files) }
+        }
+        lastUndo = undo
+        toast = Toast(text: "下書きを破棄しました", button: "元に戻す", action: undo)
     }
-    private func close(_ key: ThreadKey) {
+    func close(_ key: ThreadKey) {
         saveTimers[key]?.cancel()
         dirty.remove(key)
+        attachJobs.removeValue(forKey: key)?.task.cancel()
+        attaching.remove(key)
         outgoing[key] = nil
         composing.remove(key)
         pending[key] = nil
@@ -1258,6 +1327,7 @@ final class AppModel: ObservableObject {
             refresh(quiet: true)
         } catch {
             sending[key] = nil
+            unsent = true
             bringBack(key, mail)
             let unsure = (error as? GoogleError)?.kind == .network
             notice = Notice(title: "送信できませんでした", detail: error.localizedDescription + (unsure ? "\n送り直す前に、「送信済み」に入っていないか確かめてください。" : ""))
@@ -1268,14 +1338,19 @@ final class AppModel: ObservableObject {
     var hasUnfinished: Bool { !sending.isEmpty || !dirty.isEmpty }
     /// 済んだら true。残っているのにやめると、その文はなくなる。
     func finish() async -> Bool {
+        unsent = false
         for (key, timer) in sendTimers { timer.cancel(); await deliver(key) }
         // もう送り始めているものは、終わるのを待つ。
         for _ in 0..<100 where !sending.isEmpty { try? await Task.sleep(for: .milliseconds(200)) }
         for key in dirty { await saveDraft(key).value }
-        return !hasUnfinished
+        return !hasUnfinished && !unsent
     }
-    static func leaveAnyway() -> Bool {
-        Ask.sure("保存できていないメールがあります", "このまま終わると、書いた文がなくなります。通信の状態を確かめてください。", button: "保存せずに終わる")
+    /// 終わろうとして、送れなかったものがある。
+    private var unsent = false
+    func leaveAnyway() -> Bool {
+        // 送れなかったことに気づかないまま終わらせない。理由は、もう画面に出してある。
+        if unsent, !hasUnfinished { showMain(); return false }
+        return Ask.sure("保存できていないメールがあります", "このまま終わると、書いた文がなくなります。通信の状態を確かめてください。", button: "保存せずに終わる")
     }
 
     // MARK: Claude

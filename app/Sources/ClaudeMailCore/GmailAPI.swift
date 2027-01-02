@@ -185,9 +185,14 @@ public struct GmailAPI: Sendable {
     // MARK: 下書きと送信
 
     /// 下書きの中のメールの番号。もうなければ nil。
-    public func draftMessage(_ id: String) async throws -> String? {
-        struct Reply: Decodable { struct Message: Decodable { var id: String }; var message: Message }
-        do { return try await session.json(Reply.self, url("drafts/\(id)", [("format", "minimal")])).message.id } catch let e as GoogleError where e.kind == .notFound { return nil }
+    public func draftMessage(_ id: String) async throws -> String? { try await draftPlace(id)?.id }
+    /// 下書きの、今のメールの番号とやり取りの番号。保存し直すたびに、メールの番号は変わる。
+    public func draftPlace(_ id: String) async throws -> (id: String, threadId: String)? {
+        struct Reply: Decodable { struct Message: Decodable { var id: String; var threadId: String? }; var message: Message }
+        do {
+            let m = try await session.json(Reply.self, url("drafts/\(id)", [("format", "minimal")])).message
+            return (m.id, m.threadId ?? "")
+        } catch let e as GoogleError where e.kind == .notFound { return nil }
     }
     public func draftID(message: String) async throws -> String? {
         struct Reply: Decodable {

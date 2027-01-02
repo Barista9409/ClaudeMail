@@ -140,8 +140,8 @@ struct AutomaticSettings: View {
                     }
                     .fixedSize(horizontal: false, vertical: true)
                     Spacer()
-                    Button("消す") {
-                        guard Ask.sure("この振り分けを消しますか？", "\(f.condition)\n→ \(f.effect(model.labels[email] ?? []))\n\nもう振り分けたメールは、そのままです。", button: "消す") else { return }
+                    Button("削除") {
+                        guard Ask.sure("この振り分けを削除しますか？", "\(f.condition)\n→ \(f.effect(model.labels[email] ?? []))\n\nもう振り分けたメールは、そのままです。", button: "削除") else { return }
                         run { try await $0.deleteFilter(f.id) }
                     }
                     .buttonStyle(ActionStyle(small: true)).disabled(!allowed || working)
@@ -149,7 +149,7 @@ struct AutomaticSettings: View {
                 Divider()
             }
         } else if problem.isEmpty { ProgressView().controlSize(.small) }
-        if adding { newFilter } else { Button("振り分けを足す") { adding = true }.buttonStyle(ActionStyle()).disabled(!allowed) }
+        if adding { newFilter } else { Button("振り分けを追加") { adding = true }.buttonStyle(ActionStyle()).disabled(!allowed) }
     }
 
     private var newFilter: some View {
@@ -170,7 +170,7 @@ struct AutomaticSettings: View {
                 Toggle("スター", isOn: $form.star)
             }
             HStack {
-                Button("足す", action: add).buttonStyle(ActionStyle(primary: true)).disabled(!ready || !allowed || working)
+                Button("追加", action: add).buttonStyle(ActionStyle(primary: true)).disabled(!ready || !allowed || working)
                 Button("キャンセル") { adding = false; form = Form() }.buttonStyle(ActionStyle())
                 Text("これから届くメールに効きます。").font(.system(size: 12)).foregroundStyle(Theme.sub)
             }
@@ -209,7 +209,7 @@ struct AutomaticSettings: View {
                     guard let new = reply else { return }
                     if new.on, (new.subject + new.body).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { problem = "自動返信の文を入れてください。"; return }
                     if let s = new.start, let e = new.end, e <= s { problem = "終わりの日を、始まりより後にしてください。"; return }
-                    run { try await $0.setAutoReply(new) }
+                    run(keeping: false) { try await $0.setAutoReply(new) }
                 }
                 .buttonStyle(ActionStyle(primary: true)).disabled(!allowed || working || reply == saved)
                 if saved?.on == true { Text("自動返信は動いています").foregroundStyle(Theme.ok) }
@@ -231,7 +231,8 @@ struct AutomaticSettings: View {
         } catch is CancellationError {
         } catch { if !Task.isCancelled { problem = error.localizedDescription } }
     }
-    private func run(_ job: @escaping (GmailAPI) async throws -> Void, then: @escaping () -> Void = {}) {
+    /// `keeping` なら、書きかけの自動返信を残す。
+    private func run(keeping: Bool = true, _ job: @escaping (GmailAPI) async throws -> Void, then: @escaping () -> Void = {}) {
         working = true
         problem = ""
         let account = email
@@ -240,7 +241,11 @@ struct AutomaticSettings: View {
             do {
                 try await job(try model.gmail(account))
                 then()
-                if account == email { await load() }
+                if account == email {
+                    let draft = keeping && reply != saved ? reply : nil
+                    await load()
+                    if let draft, account == email, saved != nil { reply = draft }
+                }
             } catch {
                 if (error as? GoogleError)?.kind == .needsPermission { model.settingsAccounts.remove(account) }
                 problem = error.localizedDescription

@@ -75,7 +75,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 group.cancelAll()
                 return first
             }
-            sender.reply(toApplicationShouldTerminate: done || SelfTest.isOn || AppModel.leaveAnyway())
+            sender.reply(toApplicationShouldTerminate: done || SelfTest.isOn || model.leaveAnyway())
         }
         return .terminateLater
     }

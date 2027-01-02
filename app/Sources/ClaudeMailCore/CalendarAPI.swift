@@ -214,7 +214,10 @@ public struct CalendarAPI: Sendable {
             // すべての回：1 回目の日付に、動かした日数と、新しい時刻・長さを当てはめる。
             if moved || rule != .keep {
                 var head = new
-                let day = math.date(byAdding: .day, value: days, to: math.startOfDay(for: first))!
+                // 曜日がいくつもある繰り返しで、1 回目が動かした曜日でなければ、1 回目の日付はそのままにする。
+                var step = days
+                if case .weekly = known?.unit, math.component(.weekday, from: first) != math.component(.weekday, from: old.start) { step = 0 }
+                let day = math.date(byAdding: .day, value: step, to: math.startOfDay(for: first))!
                 let time = math.dateComponents([.hour, .minute], from: new.start)
                 head.start = new.allDay ? day : math.date(bySettingHour: time.hour!, minute: time.minute!, second: 0, of: day)!
                 head.end = new.allDay ? math.date(byAdding: .day, value: math.dateComponents([.day], from: new.start, to: new.end).day!, to: day)!
@@ -254,7 +257,7 @@ public struct CalendarAPI: Sendable {
             left = max(1, count - all.filter { (date($0.originalStartTime) ?? date($0.start) ?? cut) < cut }.count)
         }
         var body: [String: Any] = [:]
-        for key in ["attendees", "reminders", "colorId", "attachments", "visibility", "transparency", "guestsCanModify", "guestsCanInviteOthers", "guestsCanSeeOtherGuests"] {
+        for key in ["attendees", "reminders", "colorId", "attachments", "visibility", "transparency", "guestsCanModify", "guestsCanInviteOthers", "guestsCanSeeOtherGuests", "conferenceData"] {
             if let value = json[key] { body[key] = value }
         }
         var head = new
@@ -267,7 +270,7 @@ public struct CalendarAPI: Sendable {
             body["recurrence"] = left.map { Recurrence.replacingEnd(lines, "COUNT=\($0)") } ?? lines
         }
         body.merge(fields(head)) { $1 }
-        let made = try await session.json(EventDTO.self, "POST", url(events(calendar), options(notify)), body: body, retry: false)
+        let made = try await session.json(EventDTO.self, "POST", url(events(calendar), options(notify) + (body["conferenceData"] == nil ? [] : [("conferenceDataVersion", "1")])), body: body, retry: false)
         do {
             try await end(old.seriesID!, lines, cut, wasAllDay, notify, calendar)
         } catch {

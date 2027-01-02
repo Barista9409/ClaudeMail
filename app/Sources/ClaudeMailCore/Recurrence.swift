@@ -49,7 +49,10 @@ public struct Recurrence: Equatable {
         if let n = parts.removeValue(forKey: "COUNT").flatMap(Int.init) { end = .count(n) }
         if let text = parts.removeValue(forKey: "UNTIL") {
             guard let d = Self.until(text, c) else { return nil }
-            end = .on(d)
+            // その日の開始時刻より前に終わる決まりでは、前の日が最後になる。
+            let day = c.startOfDay(for: d), t = c.dateComponents([.hour, .minute, .second], from: start)
+            let begins = c.date(bySettingHour: t.hour!, minute: t.minute!, second: t.second!, of: day) ?? day
+            end = .on(text.count > 8 && d < begins ? c.date(byAdding: .day, value: -1, to: day)! : day)
         }
         let by = parts.removeValue(forKey: "BYDAY")
         switch parts.removeValue(forKey: "FREQ") {
@@ -110,12 +113,14 @@ public struct Recurrence: Equatable {
         f.calendar = Calendar(identifier: .gregorian)
         f.timeZone = text.hasSuffix("Z") ? TimeZone(identifier: "UTC") : c.timeZone
         f.dateFormat = text.count == 8 ? "yyyyMMdd" : text.hasSuffix("Z") ? "yyyyMMdd'T'HHmmss'Z'" : "yyyyMMdd'T'HHmmss"
-        return f.date(from: text).map { c.startOfDay(for: $0) }
+        return f.date(from: text)
     }
 
     /// 元の決まりを、`cut` の直前で終わらせる。細かい決まりは、そのまま残す。
     static func ending(_ lines: [String], before cut: Date, allDay: Bool, _ c: Calendar) -> [String] {
-        let last = stamp(allDay ? c.date(byAdding: .day, value: -1, to: cut)! : cut.addingTimeInterval(-1), allDay: allDay, c)
+        // 前の日の終わりで切る。同じ日の直前で切ると、後で時刻を早めたときに、消した回が戻ってしまう。
+        let often = lines.contains { $0.contains("FREQ=HOURLY") || $0.contains("FREQ=MINUTELY") || $0.contains("FREQ=SECONDLY") }
+        let last = stamp(allDay ? c.date(byAdding: .day, value: -1, to: cut)! : (often ? cut : c.startOfDay(for: cut)).addingTimeInterval(-1), allDay: allDay, c)
         return replacingEnd(lines, "UNTIL=\(last)")
     }
     static func replacingEnd(_ lines: [String], _ end: String) -> [String] {

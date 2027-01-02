@@ -178,8 +178,14 @@ final class CalendarModel: ObservableObject {
                             let old = relist || thorough ? nil : stores[account]?.slots[c.id]
                             group.addTask { (c.id, try await Self.renew(api, c, old, seen, range)) }
                         }
-                        for try await (id, slot) in group { stores[account]?.slots[id] = slot }
+                        for try await (id, slot) in group {
+                            // 後から始めた読み直しがあれば、そちらに任せる。
+                            guard now == generation else { return }
+                            stores[account]?.slots[id] = slot
+                        }
                     }
+                    guard now == generation else { return }
+                    show()
                 } catch { failed = error }
             }
             show()
@@ -273,13 +279,18 @@ final class CalendarModel: ObservableObject {
         guard e.seriesID == nil, e.guests.isEmpty else { return commit(f) }
         var moved = e
         (moved.start, moved.end) = (f.start, e.allDay ? plus(1, f.end) : f.end)
-        if let i = events.firstIndex(of: e) { events[i] = moved }
-        save(f, scope: .one)
+        put(moved)
+        let work = save(f, scope: .one, quiet: true) { [weak self] in self?.put(e) }
         say("「\(e.title)」を \(e.allDay ? Dates.day(f.start) : Dates.point(f.start)) に\(longer == 0 ? "動かしました" : "合わせました")") { [weak self] in
             guard let self else { return }
             var back = self.filled(e)
             back.old = moved
-            self.save(back, scope: .one)
+            self.put(e)
+            // 先の保存と追い越し合わないよう、終わってから戻す。
+            Task { [back] in
+                await work?.value
+                self.save(back, scope: .one) { [weak self] in self?.put(moved) }
+            }
         }
     }
 
@@ -306,8 +317,19 @@ final class CalendarModel: ObservableObject {
         save(f, scope: scopes[i].1)
     }
 
-    func save(_ f: Form, scope: SeriesScope) {
-        guard let c = calendar(f.calendar), let api = apis[c.account] else { return }
+    /// 手元の控えの予定を、読み直す前に直しておく。
+    private func put(_ e: CalendarEvent) { change(e.calendar) { list in if let i = list.firstIndex(where: { $0.id == e.id }) { list[i] = e } } }
+    private func change(_ id: String, _ edit: (inout [CalendarEvent]) -> Void) {
+        guard let c = calendar(id), var slot = stores[c.account]?.slots[id] else { return }
+        edit(&slot.events)
+        stores[c.account]?.slots[id] = slot
+        show()
+    }
+
+    /// `quiet` なら、できたときに何も出さない。
+    @discardableResult
+    func save(_ f: Form, scope: SeriesScope, quiet: Bool = false, failed: @escaping () -> Void = {}) -> Task<Void, Never>? {
+        guard let c = calendar(f.calendar), let api = apis[c.account] else { return nil }
         var e = f.old ?? CalendarEvent(calendar: c.id, eventID: "", title: "", start: f.start, end: f.end, allDay: f.allDay)
         e.title = f.title.trimmingCharacters(in: .whitespaces)
         if e.title.isEmpty { e.title = "（タイトルなし）" }
@@ -318,7 +340,7 @@ final class CalendarModel: ObservableObject {
         e.start = f.allDay ? math.startOfDay(for: f.start) : f.start
         e.end = f.allDay ? plus(1, math.startOfDay(for: f.end)) : f.end
         let changed = ruleChanged(f)
-        run("予定を保存できませんでした", done: "「\(e.title)」を保存しました") { [self] in
+        return run("予定を保存できませんでした", done: quiet ? nil : "「\(e.title)」を保存しました", failed: failed) { [self] in
             guard let old = f.old, let from = calendar(old.calendar) else {
                 try await api.create(e, rule: f.rule, in: c)
                 UserDefaults.standard.set(c.id, forKey: "lastCalendar")
@@ -326,7 +348,7 @@ final class CalendarModel: ObservableObject {
             }
             let notify = f.notify && !old.guests.isEmpty
             try await api.update(old, to: e, scope: scope, rule: changed ? .set(f.rule) : .keep, notify: notify, in: from)
-            if from.id != c.id { try await api.move(old, from: from, to: c, notify: notify) }
+            if from.id != c.id { try await api.move(old, from: from, to: c, notify: notify) } else if scope == .one, !changed { put(e) }
         }
     }
 
@@ -348,23 +370,30 @@ final class CalendarModel: ObservableObject {
     func delete(_ e: CalendarEvent, scope: SeriesScope, notify: Bool) {
         guard let c = calendar(e.calendar), let api = apis[c.account] else { return }
         close()
-        run("予定を削除できませんでした", done: "「\(e.title)」を削除しました") { try await api.delete(e, scope: scope, notify: notify, in: c) }
+        run("予定を削除できませんでした", done: "「\(e.title)」を削除しました") { [self] in
+            try await api.delete(e, scope: scope, notify: notify, in: c)
+            change(c.id) { $0.removeAll { scope == .one ? $0.id == e.id : $0.seriesID == e.seriesID && (scope == .all || $0.start >= e.start) } }
+        }
     }
 
-    private func run(_ failure: String, done: String? = nil, _ work: @escaping () async throws -> Void) {
-        busy = true
-        Task {
-            defer { busy = false }
+    private var running = 0 { didSet { busy = running > 0 } }
+    @discardableResult
+    private func run(_ failure: String, done: String? = nil, failed: @escaping () -> Void = {}, _ work: @escaping () async throws -> Void) -> Task<Void, Never> {
+        running += 1
+        // 待っている間に別の予定を書き始めていたら、そちらは閉じない。
+        let (sheet, bubble) = (form?.id, quick?.id)
+        return Task {
+            defer { running -= 1 }
             do {
                 try await work()
-                form = nil
-                quick = nil
+                if form?.id == sheet { form = nil }
+                if quick?.id == bubble { quick = nil }
                 if let done { tell(done) }
                 reload(relist: true)
             } catch {
+                failed()
                 problem = nil
-                formError = error.localizedDescription
-                if form == nil, quick == nil { report(failure, error); reload(relist: true) }
+                if (sheet != nil && form?.id == sheet) || (bubble != nil && quick?.id == bubble) { formError = error.localizedDescription } else { report(failure, error); reload(relist: true) }
             }
         }
     }

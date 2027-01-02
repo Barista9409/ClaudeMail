@@ -56,11 +56,12 @@ public struct MailStore: Codable {
     private func floor(_ shelf: Shelf) -> Date? { shelf.ids.compactMap { threads[$0]?.date }.min() }
 
     /// Gmail から読んだ一覧の先頭を入れる。続きまで読んであれば、古い側は残す。
+    /// 控えが当てにならないときは、残さない。間に届いた分が、抜けたまま気づかれなくなるため。
     public mutating func setTop(_ folder: Folder, _ page: GmailAPI.Page) {
         let old = shelves[folder]
         for t in page.threads { threads[t.threadID] = t }
         var new = Shelf(ids: Set(page.threads.map(\.threadID)), more: page.next != nil, token: page.next)
-        if let old, new.more, let floor = floor(new), old.ids.count > new.ids.count {
+        if let old, !old.stale, new.more, let floor = floor(new), old.ids.count > new.ids.count {
             let rest = old.ids.subtracting(new.ids).filter { id in threads[id].map { $0.date < floor && folder.holds($0) } ?? false }
             if !rest.isEmpty { new = Shelf(ids: new.ids.union(rest), more: old.more, token: old.token) }
         }

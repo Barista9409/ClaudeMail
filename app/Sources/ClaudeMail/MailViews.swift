@@ -41,7 +41,8 @@ struct RootView: View {
                 }
             }
         }
-        .overlay(alignment: .bottom) { ToastView() }
+        .onGeometryChange(for: Bool?.self) { $0.size.width > 0 ? $0.size.width < 820 : nil } action: { if let narrow = $0 { model.fold(narrow) } }
+        .overlay(alignment: .bottomLeading) { ToastView() }
         .foregroundStyle(Theme.ink)
         .background(Color.white)
         .ignoresSafeArea()
@@ -96,7 +97,8 @@ struct Welcome: View {
 struct ToastView: View {
     @EnvironmentObject var model: AppModel
     var body: some View {
-        VStack(spacing: 8) {
+        // 右側の下端には、Claude の欄や「送信」がある。隠さないよう、Gmail と同じ左下に出す。
+        VStack(alignment: .leading, spacing: 8) {
             if let toast = model.outbox { bar(toast) { toast.action() } }
             if let toast = model.toast {
                 bar(toast) { model.toast = nil; toast.action() }
@@ -106,7 +108,7 @@ struct ToastView: View {
                     }
             }
         }
-        .padding(.bottom, 20)
+        .padding(14)
     }
 
     private func bar(_ toast: AppModel.Toast, _ action: @escaping () -> Void) -> some View {
@@ -287,29 +289,13 @@ private struct ThreadList: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                if !model.sidebar { IconButton(title: "左の欄を出す（⌃⌘S）", icon: "sidebar.left") { model.sidebar = true } }
-                Text(model.searched.isEmpty ? model.folder.name : "「\(model.searched)」の検索結果").font(.system(size: 15, weight: .bold)).lineLimit(1)
-                Spacer()
-                if model.loading { ProgressView().controlSize(.small) }
-                if model.folder == .system("INBOX"), model.searched.isEmpty {
-                    IconButton(title: model.grouped ? "分けずに見る" : "要返信・要確認・お知らせ・配信に分ける", icon: model.grouped ? "list.bullet" : "rectangle.grid.1x2") { model.grouped.toggle() }
+            // 名前が入りきらない幅では、ボタンを次の行に下げる。どこを見ているかが、いつも分かるようにする。
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) { title.fixedSize(); Spacer(minLength: 0); tools }
+                VStack(spacing: 0) {
+                    HStack(spacing: 6) { title; Spacer(minLength: 0) }.frame(height: 32)
+                    HStack(spacing: 6) { Spacer(minLength: 0); tools }
                 }
-                Menu {
-                    Picker("並べ方", selection: $model.order) {
-                        ForEach(ThreadOrder.allCases, id: \.self) { Text($0.name(outgoing: model.folder.isOutgoing)).tag($0) }
-                    }
-                    .pickerStyle(.inline)
-                } label: { Image(systemName: "arrow.up.arrow.down").font(.system(size: 14)).frame(width: 32, height: 32) }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("並べ方を変える").accessibilityLabel("並べ方を変える")
-                if model.folder == .system("DRAFT"), model.searched.isEmpty {
-                    Button("片づける…") { model.beginSweep() }.buttonStyle(ActionStyle(small: true)).help("いらない下書きを見分けて、まとめてゴミ箱へ移します")
-                }
-                if model.searched.isEmpty, model.canReadAll(model.folder) {
-                    IconButton(title: "「\(model.folder.name)」をすべて既読にする", icon: "envelope.open") { model.askReadAll(model.folder) }
-                }
-                if model.clearing != nil { ProgressView().controlSize(.small).help("既読にしています") }
-                IconButton(title: "新しいメールを確かめる（⌘R）", icon: "arrow.clockwise") { model.refresh(quiet: false, thorough: true) }
             }
             .padding(EdgeInsets(top: model.sidebar ? 12 : 36, leading: 14, bottom: 4, trailing: 8))
             HStack(spacing: 8) {
@@ -320,7 +306,7 @@ private struct ThreadList: View {
                     .onExitCommand { searching = false }
                 if !model.searched.isEmpty {
                     Button { model.query = ""; model.search() } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.sub) }
-                        .buttonStyle(.plain).accessibilityLabel("検索をやめる").help("検索をやめる")
+                        .buttonStyle(.plain).accessibilityLabel("検索を終える").help("検索を終える")
                 }
             }
             .padding(.horizontal, 10).frame(height: 34)
@@ -376,6 +362,32 @@ private struct ThreadList: View {
 
     private func row(_ t: MailThread) -> some View {
         ThreadRow(given: t)
+    }
+
+    @ViewBuilder private var title: some View {
+        if !model.sidebar { IconButton(title: "左の欄を出す（⌃⌘S）", icon: "sidebar.left") { model.sidebar = true } }
+        Text(model.searched.isEmpty ? model.folder.name : "「\(model.searched)」の検索結果").font(.system(size: 15, weight: .bold)).lineLimit(1)
+    }
+    @ViewBuilder private var tools: some View {
+        if model.folder == .system("INBOX"), model.searched.isEmpty {
+            IconButton(title: model.grouped ? "分けずに見る" : "要返信・要確認・お知らせ・配信に分ける", icon: model.grouped ? "list.bullet" : "rectangle.grid.1x2") { model.grouped.toggle() }
+        }
+        Menu {
+            Picker("並べ方", selection: $model.order) {
+                ForEach(ThreadOrder.allCases, id: \.self) { Text($0.name(outgoing: model.folder.isOutgoing)).tag($0) }
+            }
+            .pickerStyle(.inline)
+        } label: { Image(systemName: "arrow.up.arrow.down").font(.system(size: 14)).frame(width: 32, height: 32) }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("並べ方を変える").accessibilityLabel("並べ方を変える")
+        if model.folder == .system("DRAFT"), model.searched.isEmpty {
+            Button("片づける…") { model.beginSweep() }.buttonStyle(ActionStyle(small: true)).help("いらない下書きを見分けて、まとめてゴミ箱へ移します")
+        }
+        if model.searched.isEmpty, model.canReadAll(model.folder) {
+            if model.clearing != nil { ProgressView().controlSize(.small).frame(width: 32, height: 32).help("既読にしています") }
+            else { IconButton(title: "「\(model.folder.name)」をすべて既読にする", icon: "envelope.open") { model.askReadAll(model.folder) } }
+        }
+        if model.loading { ProgressView().controlSize(.small).frame(width: 32, height: 32).help("読み込んでいます") }
+        else { IconButton(title: "新しいメールを確かめる（⌘R）", icon: "arrow.clockwise") { model.refresh(quiet: false, thorough: true) } }
     }
 
     /// どのアカウントのメールを並べるか。
@@ -650,7 +662,7 @@ private struct BulkPanel: View {
                 Menu("ほかの操作") { ThreadMenu(keys: keys) }.fixedSize()
             }
             Text("左の場所へ、まとめてドラッグもできます").font(.system(size: 13)).foregroundStyle(Theme.sub)
-            if let first = keys.first { Button("選ぶのをやめる") { model.select(first) }.buttonStyle(.plain).font(.system(size: 13)).foregroundStyle(Theme.accent) }
+            if let first = keys.first { Button("選択を解除") { model.select(first) }.buttonStyle(.plain).font(.system(size: 13)).foregroundStyle(Theme.accent) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

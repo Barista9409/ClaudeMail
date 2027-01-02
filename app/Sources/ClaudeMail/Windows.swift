@@ -32,7 +32,7 @@ struct CalendarWindow: View {
 
 extension View {
     fileprivate func windowLook() -> some View {
-        overlay(alignment: .bottom) { ToastView() }.foregroundStyle(Theme.ink).background(Color.white).preferredColorScheme(.light)
+        overlay(alignment: .bottomLeading) { ToastView() }.foregroundStyle(Theme.ink).background(Color.white).preferredColorScheme(.light)
     }
 }
 

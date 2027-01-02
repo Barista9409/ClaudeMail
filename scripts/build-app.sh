@@ -44,7 +44,8 @@ cat > "$SMALL/Contents/Info.plist" <<PLIST
 <key>LSUIElement</key><true/>
 </dict></plist>
 PLIST
-codesign --force --sign - "$SMALL"
+# runtime を付けると、ほかのプログラムが中に入り込んで、許可やログイン情報を使うのを macOS が止める。
+codesign --force --options runtime --sign - "$SMALL"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -66,7 +67,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST
-codesign --force --sign - "$APP"
+codesign --force --options runtime --sign - "$APP"
 codesign --verify --strict "$APP"
 
 ditto -c -k --keepParent "$APP" app/dist/ClaudeMail.zip

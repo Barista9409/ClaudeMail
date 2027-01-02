@@ -269,7 +269,7 @@ function gmail(req, url, raw, body, user, send, fail) {
     if (m === "GET" && !p[1]) return send(200, { drafts: user.drafts.map((x) => ({ id: x.id, message: { id: x.message.id } })) });
     if (m === "POST" && !p[1]) { const x = { id: `d${++seq}`, raw: message, message: { id: store("DRAFT").id } }; user.drafts.push(x); return send(200, x); }
     if (!d) return fail(404, "Requested entity was not found.", "notFound");
-    if (m === "GET") return send(200, { id: d.id, message: { id: d.message.id } });
+    if (m === "GET") return send(200, { id: d.id, message: { id: d.message.id, threadId: user.threads.find((t) => t.messages.some((x) => x.id === d.message.id))?.id } });
     drop(d.message.id);
     if (m === "PUT") { d.raw = message; d.message = { id: store("DRAFT").id }; return send(200, d); }
     user.drafts = user.drafts.filter((x) => x !== d);

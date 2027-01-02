@@ -306,6 +306,28 @@ final class GoogleTests: XCTestCase {
         all = try await list("体操")
         XCTAssertEqual(days(all), [16])
 
+        // 途中から消した繰り返しを、後で「これ以降」で直しても、消した回は戻らない。
+        var walk = base
+        walk.title = "散歩"
+        try await api.create(walk, rule: Recurrence(.weekly([weekday])), in: mine)
+        var walks = try await list("散歩")
+        try await api.delete(walks[4], scope: .following, notify: false, in: mine)
+        var placed = walks[2]
+        placed.place = "公園"
+        try await api.update(walks[2], to: placed, scope: .following, notify: false, in: mine)
+        walks = try await list("散歩")
+        XCTAssertEqual(days(walks), [0, 7, 14, 21])
+
+        // 曜日が 2 つの繰り返しで片方を動かしても、1 回目は消えない。
+        var swim = base
+        swim.title = "水泳"
+        try await api.create(swim, rule: Recurrence(.weekly([weekday, (weekday + 1) % 7 + 1])), in: mine)
+        var swims = try await list("水泳")
+        XCTAssertEqual(days(swims).prefix(4), [0, 2, 7, 9])
+        try await api.update(swims[1], to: shift(swims[1], 1), scope: .all, notify: false, in: mine)
+        swims = try await list("水泳")
+        XCTAssertEqual(days(swims).prefix(4), [0, 3, 7, 10])
+
         // 1 回だけの予定を繰り返しにし、終日にして、別のカレンダーへ移す。
         try await api.create(base, rule: nil, in: family)
         let one = try await list("体操", family)[0]

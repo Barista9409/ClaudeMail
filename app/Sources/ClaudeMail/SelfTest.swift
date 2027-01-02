@@ -249,6 +249,14 @@ enum SelfTest {
                 if let old = model.calendar.events.first(where: { $0.title == "定例会議" }) {
                     await drag("event", from: "event:定例会議", to: "event:定例会議", down: 1)
                     await until { model.calendar.events.first { $0.title == "定例会議" }?.start == old.start.addingTimeInterval(3600) }
+                    // 保存が終わって読み直した後も、元に戻せる。戻すと、保存し直される。
+                    await until { !model.calendar.busy && !model.calendar.loading }
+                    precondition(model.toast?.button == "元に戻す", "\(String(describing: model.toast))")
+                    model.toast?.action()
+                    await until { model.calendar.events.first { $0.title == "定例会議" }?.start == old.start }
+                    await pause(1)
+                    await until { !model.calendar.busy && !model.calendar.loading }
+                    precondition(model.calendar.events.first { $0.title == "定例会議" }?.start == old.start)
                 }
                 model.calendar.mode = .day
                 await pause(1)
@@ -416,6 +424,17 @@ enum SelfTest {
                 precondition(model.outgoing[wallpaper]?.isEmpty == false)
                 await pause(1)
                 shoot("forward")
+                // 添付を読んでいる途中で破棄しても、次の返信には混ざらない。元に戻せば、付け直す。
+                model.discard(wallpaper)
+                model.startReply(.forward)
+                model.discard(wallpaper)
+                let undo = model.lastUndo
+                model.startReply(.reply)
+                await pause(2)
+                precondition(model.outgoing[wallpaper]?.files.isEmpty == true)
+                model.discard(wallpaper)
+                undo?()
+                await until { model.outgoing[wallpaper]?.files.count == 1 && !model.attaching.contains(wallpaper) }
                 model.discard(wallpaper)
                 // メールの日時から予定を作る。
                 model.makeEvent(wallpaper)
@@ -426,13 +445,13 @@ enum SelfTest {
                 model.calendar.form = nil
                 await until { main?.attachedSheet == nil }
                 model.showMail()
-                // 左の欄を隠して、狭い窓で見る。
-                model.sidebar = false
+                // 狭い窓では、左の欄が自動でしまわれ、広げると戻る。
                 main?.setContentSize(NSSize(width: 720, height: 780))
                 await pause(1)
+                precondition(!model.sidebar)
                 shoot("small")
-                model.sidebar = true
                 main?.setContentSize(NSSize(width: 1280, height: 800))
+                await until { model.sidebar }
             }
             if on("write") {
                 model.activity = [:]
@@ -535,6 +554,15 @@ enum SelfTest {
                 await pause(1)
                 shoot("rich")
                 let draft = model.outgoing[new]!.draft
+                // 送り主は、押したらすぐ変わる。前のアカウントに下書きを残さない。
+                await until { model.saved[new] != nil }
+                model.changeSender(new, to: "hana@work.example")
+                precondition(model.outgoing[new]?.account == "hana@work.example")
+                await until { model.saved[new] != nil }
+                await pause(1)
+                let left = try? await model.gmail("hana@example.com").list(.system("DRAFT"), query: "", page: nil, known: [:]).threads.filter { $0.subject == "新年会" }
+                precondition(left?.isEmpty == true, "前のアカウントに下書きが残った")
+                model.changeSender(new, to: "hana@example.com")
                 precondition(draft.images.count == 1 && draft.styles.count == 3 && draft.styles[0].bold && draft.styles[0].color != nil, "\(draft.styles)")
                 await until { model.saved[new] != nil }
                 model.open(.system("DRAFT"))
@@ -555,7 +583,12 @@ enum SelfTest {
                     await pause(1)
                     shoot("dropped")
                 }
-                model.discard(new)
+                // 保存し直した下書きも、一覧から捨てられる。書く画面にも残らない。
+                await until { model.saved[new] != nil }
+                model.move([model.visibleThreads[0].id], to: .trash)
+                await until { model.outgoing[new] == nil && model.visibleThreads.isEmpty }
+                await pause(2)
+                precondition(model.visibleThreads.isEmpty && model.notice == nil, "\(String(describing: model.notice))")
                 await pause(1)
                 // 残った下書きを 3 つに分け、下書きだけを片づける。受け取ったメールは残る。
                 if let api = try? model.gmail("hana@example.com") {

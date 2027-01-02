@@ -6,7 +6,7 @@ on:
     paths: ["app/**", "extension/**", "scripts/**", "test/**", "VERSION", ".github/workflows/mac.yml"]
   workflow_dispatch:
 permissions:
-  contents: write
+  contents: read
   actions: read
 concurrency:
   group: mac-${{ github.sha }}
@@ -19,6 +19,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
       # 前に合格したコミットからの変更に関わる試験だけを行う。手で実行したときは全部。
       - id: scope
         env:
@@ -63,10 +64,24 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: ClaudeMail
-          path: app/dist/ClaudeMail.dmg
+          path: |
+            app/dist/ClaudeMail.dmg
+            app/dist/ClaudeMail.zip
+  # 書き込む権限は、外の部品を動かさないこの仕事だけに渡す。
+  publish:
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ClaudeMail
+          path: app/dist
       # 手で実行（Run workflow）し、VERSION を上げてあるときだけ、アプリの中の「更新」が見に行く場所に置く。
       - name: 新しい版を置く
-        if: github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

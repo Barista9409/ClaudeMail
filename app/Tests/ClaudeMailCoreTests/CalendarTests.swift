@@ -28,7 +28,9 @@ final class CalendarTests: XCTestCase {
         XCTAssertEqual(Recurrence(.weekly([2, 6])).moved(from: start, to: at(12, 24), calendar: c), Recurrence(.weekly([2, 5])))
         XCTAssertEqual(Recurrence(.monthlyWeek(4, 6)).moved(from: start, to: at(12, 16), calendar: c), Recurrence(.monthlyWeek(3, 4)))
         XCTAssertEqual(Recurrence(.weekly([2, 4])).aligned(start, calendar: c), at(12, 28, 15))
-        XCTAssertEqual(Recurrence.ending(["RRULE:FREQ=WEEKLY;COUNT=9;BYDAY=FR"], before: start, allDay: false, c), ["RRULE:FREQ=WEEKLY;BYDAY=FR;UNTIL=20261225T055959Z"])
+        XCTAssertEqual(Recurrence.ending(["RRULE:FREQ=WEEKLY;COUNT=9;BYDAY=FR"], before: start, allDay: false, c), ["RRULE:FREQ=WEEKLY;BYDAY=FR;UNTIL=20261224T145959Z"])
+        // 前の版が、その日の直前で切ったもの。その日は含まない。
+        XCTAssertEqual(Recurrence(lines: ["RRULE:FREQ=WEEKLY;BYDAY=FR;UNTIL=20261225T055959Z"], start: start, calendar: c)?.end, .on(at(12, 24)))
         XCTAssertEqual(Recurrence.ending(["RRULE:FREQ=DAILY"], before: at(12, 25), allDay: true, c), ["RRULE:FREQ=DAILY;UNTIL=20261224"])
     }
 

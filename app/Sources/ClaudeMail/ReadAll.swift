@@ -44,7 +44,13 @@ extension AppModel {
             clearing = nil
             let total = done.reduce(0) { $0 + $1.messages.count }
             if total > 0 {
-                toast = Toast(text: "「\(folder.name)」の \(total) 通を既読にしました", button: "元に戻す") { [weak self] in self?.unread(done) }
+                let undo = { [weak self] in
+                    guard let self else { return }
+                    self.lastUndo = nil
+                    self.unread(done)
+                }
+                lastUndo = undo
+                toast = Toast(text: "「\(folder.name)」の \(total) 通を既読にしました", button: "元に戻す", action: undo)
             }
             for email in owners { await reloadLabels(email) }
         }

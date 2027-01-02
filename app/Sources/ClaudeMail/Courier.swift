@@ -33,7 +33,7 @@ enum Courier {
         defer { for f in [file, result] { try? FileManager.default.removeItem(at: f) } }
         do {
             let app = try installed()
-            let body = try JSONSerialization.data(withJSONObject: ["mode": mode, "token": token, "prompt": prompt, "test": SelfTest.isOn])
+            let body = try JSONSerialization.data(withJSONObject: ["mode": mode, "token": token, "prompt": prompt])
             guard FileManager.default.createFile(atPath: file.path, contents: body, attributes: [.posixPermissions: 0o600]) else { return .failed }
             if alone ?? !SelfTest.isOn {
                 let how = NSWorkspace.OpenConfiguration()
@@ -41,7 +41,8 @@ enum Courier {
                 _ = try await NSWorkspace.shared.openApplication(at: app, configuration: how)
             } else {
                 let process = Process()
-                process.executableURL = app.appendingPathComponent("Contents/MacOS/ClaudeMailHelper")
+                // 試験では、身代わりの Claude に送るように組み立てた部品を使う。
+                process.executableURL = ProcessInfo.processInfo.environment["CLAUDEMAIL_TEST_HELPER"].map { URL(fileURLWithPath: $0) } ?? app.appendingPathComponent("Contents/MacOS/ClaudeMailHelper")
                 process.arguments = [file.path]
                 try process.run()
             }

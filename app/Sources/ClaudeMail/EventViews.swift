@@ -226,7 +226,11 @@ struct QuickForm: View {
         .padding(18).frame(width: 440).foregroundStyle(Theme.ink).background(Color.white)
         .onAppear { calendar.formError = nil; focused = true }
     }
-    private func save() { calendar.save(form, scope: .one) }
+    private func save() {
+        // 続けて Enter を押しても、2 つ作らない。
+        guard !calendar.busy else { return }
+        calendar.save(form, scope: .one)
+    }
 }
 
 /// 予定の追加と編集。
@@ -252,7 +256,7 @@ struct EventEditor: View {
                     row("text.alignleft") {
                         TextEditor(text: $form.note).font(.system(size: 13)).scrollContentBackground(.hidden).padding(6).frame(height: 130)
                             .background(Color.white, in: RoundedRectangle(cornerRadius: 8)).overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.border))
-                            .overlay(alignment: .topLeading) { if form.note.isEmpty { Text("説明を追加").font(.system(size: 13)).foregroundStyle(Theme.sub).padding(.leading, 11).padding(.top, 6).allowsHitTesting(false) } }
+                            .overlay(alignment: .topLeading) { if form.note.isEmpty { Text("説明を追加").font(.system(size: 13)).foregroundStyle(Color(nsColor: .placeholderTextColor)).padding(.leading, 11).padding(.top, 6).allowsHitTesting(false) } }
                             .accessibilityLabel("説明")
                     }
                     if let guests = form.old?.guests, !guests.isEmpty {
@@ -380,7 +384,11 @@ private struct WhenFields: View {
     private func setEnd(_ d: Date) { form.end = form.allDay ? max(d, form.start) : d > form.start ? d : form.start.addingTimeInterval(900) }
     private func setAllDay(_ on: Bool) {
         form.allDay = on
-        guard !on else { return }
+        guard !on else {
+            // 0 時ちょうどに終わる予定は、前の日まで。
+            if form.end > form.start, form.end == calendar.math.startOfDay(for: form.end) { form.end = calendar.plus(-1, form.end) }
+            return
+        }
         // 終日から戻したときは、区切りのよい 1 時間にする。
         if calendar.math.component(.hour, from: form.start) == 0 { form.start = calendar.math.date(bySettingHour: 9, minute: 0, second: 0, of: form.start)! }
         form.end = max(join(form.end, form.start), form.start).addingTimeInterval(3600)

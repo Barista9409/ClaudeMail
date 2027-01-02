@@ -44,9 +44,9 @@ struct KeychainStore: VaultStore {
 
     /// 消して作り直し、この版を持ち主にする。
     func replace(_ vault: Vault) throws {
+        guard vault != Vault() else { return }
         let status = SecItemDelete(query as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else { throw Self.error(status) }
-        guard vault != Vault() else { return }
         try save(vault)
     }
 

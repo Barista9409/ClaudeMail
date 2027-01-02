@@ -17,8 +17,8 @@ final class Updater: ObservableObject {
     var keychain = KeychainStore()
     /// 書きかけを保存する。
     var prepare: () async -> Bool = { true }
-    /// 新しい版に渡すログイン情報。
-    var vault: () -> Vault = { Vault() }
+    /// 新しい版に渡すログイン情報。読めていなければ nil で、何も渡さない。
+    var vault: () -> Vault? = { nil }
     private var timer: Timer?
 
     static var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0" }
@@ -72,7 +72,8 @@ final class Updater: ObservableObject {
             throw GoogleError("ClaudeMail を「アプリケーション」に入れてから、開き直してください。")
         }
         let work = try files.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: current, create: true)
-        defer { try? files.removeItem(at: work) }
+        var keepsOld = false
+        defer { if !keepsOld { try? files.removeItem(at: work) } }
 
         let (downloaded, response) = try await URLSession.shared.download(from: release.download)
         let zip = work.appendingPathComponent("new.zip")
@@ -101,14 +102,19 @@ final class Updater: ObservableObject {
         do {
             try files.moveItem(at: new, to: current)
         } catch {
-            try? files.moveItem(at: old, to: current)
+            // 元に戻せなければ、古い版を消さずに残し、場所を知らせる。
+            do { try files.moveItem(at: old, to: current) } catch {
+                keepsOld = true
+                NSWorkspace.shared.activateFileViewerSelecting([old])
+                throw GoogleError("入れ替えに失敗しました。Finder に出した「old.app」の名前を「ClaudeMail」に変えて、「アプリケーション」に入れてください。")
+            }
             throw error
         }
         // キーチェーンの項目は、書いた版しか黙って読めない。新しい版に書き直させ、確認が出ないようにする。
-        // 失敗しても、次に開いたときに確認が 1 回出るだけなので続ける。
+        // 書き直しに失敗したら、消えたままにならないよう、この版で書き戻す。次に開いたときに確認が 1 回出る。
         let program = current.appendingPathComponent("Contents/MacOS/ClaudeMail").path
-        if let data = try? JSONEncoder().encode(vault()) {
-            try? await Self.run(program, [LoginHandover.flag, keychain.service], input: data)
+        if let vault = vault(), let data = try? JSONEncoder().encode(vault) {
+            do { try await Self.run(program, [LoginHandover.flag, keychain.service], input: data) } catch { try? keychain.save(vault) }
         }
         let opener = Process()
         opener.executableURL = URL(fileURLWithPath: "/bin/sh")

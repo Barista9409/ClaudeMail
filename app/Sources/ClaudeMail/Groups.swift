@@ -64,9 +64,13 @@ extension AppModel {
         for t in threads { groups.teach(t, group) }
         saveGroups()
         let learned = group == .notice || group == .broadcast
-        toast = Toast(text: "「\(group.name)」に移しました" + (learned ? "。この差出人は次からここに入ります" : ""), button: "元に戻す") { [weak self] in
-            self?.groups = before
-            self?.saveGroups()
+        let undo = { [weak self] in
+            guard let self else { return }
+            self.lastUndo = nil
+            self.groups = before
+            self.saveGroups()
         }
+        lastUndo = undo
+        toast = Toast(text: "「\(group.name)」に移しました" + (learned ? "。この差出人は次からここに入ります" : ""), button: "元に戻す", action: undo)
     }
 }

@@ -106,9 +106,18 @@ struct Composer: View {
 
     @ViewBuilder private var head: some View {
         addresses("宛先", \.to, order: 4) {
-            if !subject { Button("件名") { showSubject = true }.buttonStyle(.plain).foregroundStyle(Theme.accent) }
-            if !copies { Button("Cc / Bcc") { showCopies = true }.buttonStyle(.plain).foregroundStyle(Theme.accent) }
-            if wide || isNew { sender } else { AccountDot(account: model.account(mail.account)).help("\(model.label(mail.account)) から") }
+            if wide || isNew {
+                if !subject { Button("件名") { showSubject = true }.buttonStyle(.plain).foregroundStyle(Theme.accent) }
+                if !copies { Button("Cc / Bcc") { showCopies = true }.buttonStyle(.plain).foregroundStyle(Theme.accent) }
+            } else if !subject || !copies {
+                // 狭いときは 1 つにまとめ、どのアカウントから送るかを出す場所を空ける。
+                Menu {
+                    if !subject { Button("件名を変える") { showSubject = true } }
+                    if !copies { Button("Cc / Bcc を追加") { showCopies = true } }
+                } label: { Image(systemName: "ellipsis").frame(width: 24, height: 24) }
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("件名、Cc / Bcc").accessibilityLabel("件名、Cc / Bcc")
+            }
+            sender
             if !isNew { IconButton(title: "返信欄をたたむ（文は残ります）", icon: "chevron.down") { model.composing.remove(key) } }
         }
         // 返す相手がほかにもいるときは、ここで切り替えられる。
@@ -138,12 +147,12 @@ struct Composer: View {
     @ViewBuilder private var sender: some View {
         if isNew, model.accounts.count > 1 {
             Menu("\(model.label(mail.account)) から") {
-                ForEach(model.accounts) { a in Button(a.email) { model.changeSender(key, to: a.email) } }
+                ForEach(model.accounts) { a in Button(a.label == a.email ? a.email : "\(a.label)（\(a.email)）") { model.changeSender(key, to: a.email) } }
             }
             .menuStyle(.borderlessButton).fixedSize()
         } else {
             AccountDot(account: model.account(mail.account))
-            Text("\(model.label(mail.account)) から").lineLimit(1).frame(maxWidth: 170).fixedSize()
+            Text("\(model.label(mail.account)) から").lineLimit(1).frame(maxWidth: wide ? 170 : 90).fixedSize()
         }
     }
 

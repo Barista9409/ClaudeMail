@@ -120,17 +120,36 @@ extension AppModel {
     }
 
     /// やり取りの中の、下書きだけをゴミ箱へ移す。
-    func trashDrafts(_ drafts: [(thread: ThreadKey, message: String)]) {
+    /// `open` は、書いていた下書きの番号。保存し直した後は、一覧にあるメールの番号が古くなっている。
+    func trashDrafts(_ drafts: [(thread: ThreadKey, message: String)], open: [ThreadKey: String] = [:]) {
         guard !drafts.isEmpty else { return }
         mark(drafts, trashed: true)
         let accounts = Set(drafts.map(\.thread.account))
-        let work = Task { try await inOrder(drafts) { d in try await self.gmail(d.thread.account).trash(message: d.message) } }
+        let work = Task { () -> [(thread: ThreadKey, message: String)] in
+            var now: [(key: ThreadKey, account: String, id: String, thread: String)] = []
+            for (key, id) in open {
+                let account = key.account.isEmpty ? outgoing[key]?.account ?? "" : key.account
+                guard accounts.contains(account) else { continue }
+                await saveTasks[key]?.value
+                if let place = try await gmail(account).draftPlace(id) { now.append((key, account, place.id, place.threadId)) }
+            }
+            var real: [(thread: ThreadKey, message: String)] = []
+            for d in drafts {
+                let mine = now.first { $0.account == d.thread.account && $0.id == d.message }
+                    ?? now.first { n in n.account == d.thread.account && n.thread == d.thread.id && !drafts.contains { $0.message == n.id } && drafts.filter { $0.thread == d.thread }.count == 1 }
+                real.append((d.thread, mine?.id ?? d.message))
+                // 新規メールを捨てたら、書く画面にも残さない。
+                if let mine { if mine.key.account.isEmpty { close(mine.key) }; if draftIDs[mine.key] == open[mine.key] { draftIDs[mine.key] = nil } }
+            }
+            _ = try await inOrder(real) { d in try await self.gmail(d.thread.account).trash(message: d.message) }
+            return real
+        }
         let undo = { [weak self] in
             guard let self else { return }
             self.lastUndo = nil
             Task {
-                _ = try? await work.value
-                do { _ = try await inOrder(drafts) { d in try await self.gmail(d.thread.account).untrash(message: d.message) } } catch { self.fail("元に戻せませんでした", error) }
+                let real = (try? await work.value) ?? drafts
+                do { _ = try await inOrder(real) { d in try await self.gmail(d.thread.account).untrash(message: d.message) } } catch { self.fail("元に戻せませんでした", error) }
                 self.mark(drafts, trashed: false)
                 self.refresh(quiet: true)
             }

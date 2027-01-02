@@ -57,8 +57,15 @@ public struct GoogleEndpoints {
 
 public typealias HTTPSend = @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse)
 
+/// メールの中身や鍵を、通信の控えとしてディスクに残さない。
+private let network: URLSession = {
+    let config = URLSessionConfiguration.ephemeral
+    config.urlCache = nil
+    return URLSession(configuration: config)
+}()
+
 public let sendOverNetwork: HTTPSend = { request in
-    let (data, response) = try await URLSession.shared.data(for: request)
+    let (data, response) = try await network.data(for: request)
     guard let http = response as? HTTPURLResponse else { throw GoogleError("応答を読めませんでした。", kind: .network) }
     return (data, http)
 }

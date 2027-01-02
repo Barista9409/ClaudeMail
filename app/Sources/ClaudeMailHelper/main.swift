@@ -11,7 +11,6 @@ struct Request: Decodable {
     var mode: String
     var token: String?
     var prompt: String?
-    var test: Bool?
 }
 
 let path = CommandLine.arguments.dropFirst().first ?? ""
@@ -34,8 +33,11 @@ if request.mode == "check" { finish("sent") }
 guard let token = request.token, token.count >= 8 else { finish("failed", "番号がない") }
 
 /// 押す相手は Claude だけ。
-let claude = request.test == true ? "io.github.barista9409.mailer.fake-claude"
-    : NSWorkspace.shared.urlForApplication(toOpen: URL(string: "claude://claude.ai/new")!).flatMap { Bundle(url: $0)?.bundleIdentifier } ?? ""
+#if TESTING
+let claude = "io.github.barista9409.mailer.fake-claude"
+#else
+let claude = NSWorkspace.shared.urlForApplication(toOpen: URL(string: "claude://claude.ai/new")!).flatMap { Bundle(url: $0)?.bundleIdentifier } ?? ""
+#endif
 
 func wait(_ seconds: Double) { RunLoop.current.run(until: Date() + seconds) }
 func until<T>(_ seconds: Double, _ find: () -> T?) -> T? {
@@ -119,10 +121,6 @@ case "paste":
     guard let prompt = request.prompt, prompt.contains(token) else { finish("failed", "指示がない") }
     guard let seen = until(5, { () -> [Node]? in let now = look(); return now.said && !now.fields.isEmpty ? now.fields : nil }) else { finish("elsewhere") }
     let field = seen.first { attribute($0.element, kAXFocusedAttribute) as? Bool == true } ?? seen.last!
-    guard focus(field.element), front() == pid else { finish("failed", "入力欄を選べない") }
-    // 欄の中を選んでいると、貼ったときに消えてしまう。選ぶのをやめておく。
-    press(124)
-    wait(0.1)
     // コピーしてあったものは、貼った後で戻す。
     let board = NSPasteboard.general
     let kept = (board.pasteboardItems ?? []).map { item -> NSPasteboardItem in
@@ -130,15 +128,23 @@ case "paste":
         for type in item.types { if let data = item.data(forType: type) { copy.setData(data, forType: type) } }
         return copy
     }
+    guard focus(field.element), front() == pid else { finish("failed", "入力欄を選べない") }
+    // 欄の中を選んでいると、貼ったときに消えてしまう。選ぶのをやめておく。
+    press(124)
+    wait(0.1)
     let mine = NSPasteboardItem()
     mine.setString(prompt, forType: .string)
     mine.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
     board.clearContents()
     board.writeObjects([mine])
     let count = board.changeCount
-    press(9, .maskCommand)
-    let pasted: Bool? = until(4) { read(field.element).value.contains(token) ? true : nil }
+    // ほかのアプリに切り替わっていたら、貼らない。
+    let ready = front() == pid
+    if ready { press(9, .maskCommand) }
+    // 早く戻しすぎると、遅れて貼り付けた Claude に、前にコピーしてあったものが入ってしまう。
+    let pasted: Bool? = !ready ? nil : until(12) { read(field.element).value.contains(token) ? true : nil }
     if board.changeCount == count { board.clearContents(); if !kept.isEmpty { board.writeObjects(kept) } }
+    guard ready else { finish("failed", "貼る前に画面が変わった") }
     guard pasted == true else { finish("unsure", "貼れたか分からない") }
     // 空の欄に薄く出る案内（「返信する…」など）も、中身として読めてしまうので、貼る前には書きかけと見分けられない。
     // 貼った後の中身が指示だけなら空だった。ほかの字があれば書きかけなので、貼った分を取り消して、送らない。

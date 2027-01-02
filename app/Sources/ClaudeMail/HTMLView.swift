@@ -1,3 +1,4 @@
+import ClaudeMailCore
 import SwiftUI
 import WebKit
 
@@ -13,7 +14,8 @@ struct HTMLView: View {
     private var page: String { Self.page(html, images: images, allowRemote: allowRemote) }
 
     static func page(_ html: String, images: [String: String], allowRemote: Bool) -> String {
-        var body = html
+        // 画像を止めていても外へつながる仕掛け（先読みや移動の指示）を、先に外す。
+        var body = HTMLText.cut(html, tags: ["meta", "base", "link"])
         for (id, data) in images { body = body.replacingOccurrences(of: "cid:\(id)", with: data) }
         return """
         <!doctype html><html><head><meta charset="utf-8">

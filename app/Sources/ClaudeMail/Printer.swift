@@ -33,6 +33,10 @@ final class Printer: NSObject, WKNavigationDelegate {
         web.loadHTMLString(html, baseURL: nil)
     }
 
+    /// 紙に出すのは、渡した中身だけ。メールの中の仕掛けで、ほかの場所へ移らない。
+    func webView(_ view: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
+        decisionHandler(action.navigationType == .other && action.request.url?.absoluteString == "about:blank" ? .allow : .cancel)
+    }
     func webView(_ view: WKWebView, didFinish navigation: WKNavigation!) {
         let info = NSPrintInfo.shared.copy() as! NSPrintInfo
         (info.topMargin, info.bottomMargin, info.leftMargin, info.rightMargin) = (40, 40, 40, 40)

@@ -69,7 +69,7 @@ public struct Outgoing: Equatable {
     /// ほかのメールの中に入れられる形の本文。
     private static func inner(_ message: MailMessage) -> String {
         guard let html = message.html else { return RichText.html(message.text) }
-        return html.replacingOccurrences(of: #"(?is)<!--.*?-->|<script\b.*?</script>|<title\b.*?</title>|<!doctype[^>]*>|</?(html|head|body|meta|base|link)\b[^>]*>"#, with: "", options: .regularExpression)
+        return HTMLText.cut(html, blocks: ["script", "title"], tags: ["!doctype", "html", "head", "body", "meta", "base", "link"])
     }
     /// 元のメールの本文に置かれた画像のうち、付けて送るもの。
     public static func quotedImages(_ message: MailMessage) -> [InlineImage] {

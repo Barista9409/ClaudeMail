@@ -44,6 +44,8 @@ mkdir -p "$CLAUDEMAIL_FAKE_CLAUDE/Contents/MacOS"
 swiftc -O test/fake-claude.swift -o "$CLAUDEMAIL_FAKE_CLAUDE/Contents/MacOS/FakeClaude"
 echo '<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>io.github.barista9409.mailer.fake-claude</string><key>CFBundleExecutable</key><string>FakeClaude</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>' > "$CLAUDEMAIL_FAKE_CLAUDE/Contents/Info.plist"
 codesign --force --sign - "$CLAUDEMAIL_FAKE_CLAUDE"
+export CLAUDEMAIL_TEST_HELPER="$WORK/helper"
+swiftc -O -D TESTING app/Sources/ClaudeMailHelper/main.swift -o "$CLAUDEMAIL_TEST_HELPER"
 case " $CLAUDEMAIL_TEST_PARTS " in *" write "*) open -g -n "$CLAUDEMAIL_FAKE_CLAUDE" --args "$SHOTS" ;; esac
 CLAUDEMAIL_SELFTEST="$SHOTS" CLAUDEMAIL_FAKE_GOOGLE=$PORT "$WORK/ClaudeMail.app/Contents/MacOS/ClaudeMail" & APP=$!
 node extension/test/app-check.mjs "$SHOTS" "http://127.0.0.1:$PORT"
