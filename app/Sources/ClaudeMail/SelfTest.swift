@@ -16,6 +16,11 @@ enum SelfTest {
     /// 一覧の行が、いま画面に出している状態（選んだ色、未読）。
     static var rows: [String: [Bool]] = [:]
 
+    /// 行う区切り（scripts/scope.sh）。指定がなければ全部。
+    private static func on(_ part: String) -> Bool {
+        ProcessInfo.processInfo.environment["CLAUDEMAIL_TEST_PARTS"].map { $0.split(separator: " ").contains(Substring(part)) } ?? true
+    }
+
     static func prepare(_ model: AppModel) {
         guard folder != nil else { return }
         let port = ProcessInfo.processInfo.environment["CLAUDEMAIL_FAKE_GOOGLE"] ?? "0"
@@ -46,443 +51,454 @@ enum SelfTest {
             let news = ThreadKey(account: "hana@example.com", id: "news")
             let wallpaper = ThreadKey(account: "hana@example.com", id: "wallpaper")
             await until { model.allThreads.count >= 6 }
-            // 受信トレイを 4 つに分ける。
-            @MainActor func names(_ g: MailGroup) -> Set<String> { Set(model.sections.first { $0.group == g }!.threads.map(\.threadID)) }
-            await until { names(.reply) == ["wallpaper", "meeting", "expense"] && names(.check).isEmpty && names(.notice) == ["news", "trip"] && names(.broadcast) == ["sale"] }
-            await pause(1)
-            shoot("groups")
-            // 「お知らせ」へ引きずると、その差出人を覚える。
-            await drag("group", from: "row:expense", to: "group:お知らせ")
-            await until { names(.notice) == ["news", "trip", "expense"] && names(.reply) == ["wallpaper", "meeting"] }
-            model.toast?.action()
-            await until { names(.reply).contains("expense") }
-            // 並べ替えは、グループの中にも、分けない一覧にも効く。
-            model.order = .oldest
-            await until { model.visibleThreads.count >= 5 && model.sections.allSatisfy { s in zip(s.threads, s.threads.dropFirst()).allSatisfy { $0.date <= $1.date } } }
-            model.grouped = false
-            model.order = .sender
-            await pause(1)
-            shoot("sort")
-            (model.grouped, model.order) = (true, .newest)
-            model.select(news)
-            await pause(3)
-            shoot("html")
-            // 止めていた画像を許すと、手元の画像も、本物の https の画像も出る。開き直しても出る。
-            model.trustImages("library@example.org")
-            await untilImages(2)
-            shoot("images")
-            model.select(wallpaper)
-            await until { model.selected?.id == wallpaper }
-            await pause(1)
-            model.select(news)
-            await untilImages(2)
-            // 「お知らせ」をまとめてアーカイブして、元に戻す。
-            model.clear(.notice, to: .archive)
-            await until { model.lastUndo != nil && names(.notice).isEmpty }
-            model.lastUndo?()
-            await until { names(.notice) == ["news", "trip"] }
-            model.select(wallpaper)
-            await until { model.selected?.id == wallpaper && model.selected?.unread == false }
-            await until { rows["wallpaper"] == [true, false] && rows["news"]?[0] == false }
-            await pause(1)
-            shoot("read")
+            if on("list") {
+                // 受信トレイを 4 つに分ける。
+                @MainActor func names(_ g: MailGroup) -> Set<String> { Set(model.sections.first { $0.group == g }!.threads.map(\.threadID)) }
+                await until { names(.reply) == ["wallpaper", "meeting", "expense"] && names(.check).isEmpty && names(.notice) == ["news", "trip"] && names(.broadcast) == ["sale"] }
+                await pause(1)
+                shoot("groups")
+                // 「お知らせ」へ引きずると、その差出人を覚える。
+                await drag("group", from: "row:expense", to: "group:お知らせ")
+                await until { names(.notice) == ["news", "trip", "expense"] && names(.reply) == ["wallpaper", "meeting"] }
+                model.toast?.action()
+                await until { names(.reply).contains("expense") }
+                // 並べ替えは、グループの中にも、分けない一覧にも効く。
+                model.order = .oldest
+                await until { model.visibleThreads.count >= 5 && model.sections.allSatisfy { s in zip(s.threads, s.threads.dropFirst()).allSatisfy { $0.date <= $1.date } } }
+                model.grouped = false
+                model.order = .sender
+                await pause(1)
+                shoot("sort")
+                (model.grouped, model.order) = (true, .newest)
+                model.select(news)
+                await pause(3)
+                shoot("html")
+                // 止めていた画像を許すと、手元の画像も、本物の https の画像も出る。開き直しても出る。
+                model.trustImages("library@example.org")
+                await untilImages(2)
+                shoot("images")
+                model.select(wallpaper)
+                await until { model.selected?.id == wallpaper }
+                await pause(1)
+                model.select(news)
+                await untilImages(2)
+                // 「お知らせ」をまとめてアーカイブして、元に戻す。
+                model.clear(.notice, to: .archive)
+                await until { model.lastUndo != nil && names(.notice).isEmpty }
+                model.lastUndo?()
+                await until { names(.notice) == ["news", "trip"] }
+                model.select(wallpaper)
+                await until { model.selected?.id == wallpaper && model.selected?.unread == false }
+                await until { rows["wallpaper"] == [true, false] && rows["news"]?[0] == false }
+                await pause(1)
+                shoot("read")
 
-            // ダブルクリックで、1 通だけの窓を開く。
-            await drag("open", from: "row:news", to: "row:news")
-            await until { model.windows[news] != nil && model.full[news] != nil }
-            await pause(2)
-            shoot("mail-window", window: model.windows[news])
-            model.windows[news]?.close()
-            await until { model.windows.isEmpty }
-            model.select(wallpaper)
-            await until { model.selected?.id == wallpaper }
-
-            // 本物のマウスで、一覧から左のラベルへ引きずる。
-            let trip = ThreadKey(account: "hana@example.com", id: "trip")
-            await drag("mail", from: "row:trip", to: "folder:住まい")
-            await until { !model.visibleThreads.contains { $0.id == trip } && model.lastUndo != nil }
-            model.lastUndo?()
-            await until { model.thread(trip)?.labels.isSuperset(of: ["INBOX", "Label_2"]) == true }
-            precondition(model.thread(trip)?.labels.contains("Label_1") == false)
-            // 2 件をまとめてアーカイブし、アーカイブの一覧に出るのを見て、元に戻す。
-            model.click(trip, .command)
-            await until { rows["wallpaper"]?[0] == true && rows["trip"]?[0] == true && rows["news"]?[0] == false }
-            await pause(1)
-            shoot("bulk")
-            model.move(model.targets, to: .archive)
-            await until { model.lastUndo != nil && !model.visibleThreads.contains { $0.id == trip || $0.id == wallpaper } }
-            model.open(.archive)
-            await until { model.visibleThreads.count == 4 }
-            await pause(1)
-            await until { model.visibleThreads.allSatisfy { rows[$0.threadID]?[0] == false } }
-            shoot("archive")
-            // 検索の結果から範囲で選ぶ。色の付いた行と、動くメールが、ぴったり同じになる。
-            model.query = "の"
-            model.search()
-            let insurance = ThreadKey(account: "hana@example.com", id: "insurance")
-            await until { !model.loading && Set(model.visibleThreads.map(\.id)).isSuperset(of: [wallpaper, trip, insurance]) }
-            let found = model.visibleThreads.map(\.id), range = Array(found[found.firstIndex(of: wallpaper)!...found.firstIndex(of: trip)!])
-            model.click(wallpaper, [])
-            await until { model.selected?.id == wallpaper }
-            model.click(trip, .shift)
-            await until { found.allSatisfy { rows[$0.id]?[0] == range.contains($0) } }
-            precondition(model.targets == range && !range.contains(insurance), "選んだ行と、動かす相手が違う")
-            await pause(1)
-            shoot("search-range")
-            let before = Set(found.filter { model.thread($0)!.labels.contains("INBOX") })
-            precondition(before.isDisjoint(with: [wallpaper, trip]))
-            // 受信トレイへ移す。選んだものだけが動き、選択は外れる。
-            model.move(model.targets, to: .inbox)
-            await until { model.picked.isEmpty && found.allSatisfy { rows[$0.id]?[0] == false } }
-            precondition(Set(found.filter { model.thread($0)!.labels.contains("INBOX") }) == before.union(range), "選んでいないメールまで動いた")
-            model.open(.system("INBOX"))
-            precondition(!model.allThreads.isEmpty, "前に見た一覧が、すぐ出ていない")
-            await until { model.visibleThreads.contains { $0.id == wallpaper } && model.visibleThreads.contains { $0.id == trip } }
-            // 下まで送ると、押さなくても続きを読み込む。
-            model.open(.system("SENT"))
-            await until { !model.loading && model.hasMore && model.visibleThreads.count >= 20 }
-            for _ in 0..<40 where model.hasMore {
-                if let last = model.visibleThreads.last { model.select(last.id) }
-                await pause(0.5)
-            }
-            await until { !model.hasMore && model.visibleThreads.count >= 61 }
-            // 受信トレイをすべて既読にして、元に戻す。左の未読の数も合う。
-            let box = Folder.system("INBOX")
-            model.open(box)
-            await until { model.countText(box) == "（1）" && rows["meeting"]?[1] == true }
-            await pause(1)
-            shoot("unread")
-            model.readAll(box)
-            await until { model.clearing == nil && model.countText(box) == "" && rows["meeting"]?[1] == false }
-            await until { model.toast?.text == "「受信トレイ」の 1 通を既読にしました" }
-            model.toast?.action()
-            await until { model.countText(box) == "（1）" && rows["meeting"]?[1] == true }
-            // 左の欄：開いている項目を隠すと受信トレイに戻る。順番も変わり、覚える。
-            let all = AppModel.mainKeys
-            model.open(.system("SENT"))
-            model.hideSide("SENT", true)
-            await until { model.folder == box }
-            model.hideSide(Folder.all.sideKey, true)
-            model.stepSide("TRASH", -1, in: all)
-            let shown = model.side.shown(all)
-            precondition(!shown.contains("SENT") && !shown.contains(Folder.all.sideKey) && shown.count == all.count - 2, "隠した項目が残っている")
-            precondition(UserDefaults.standard.data(forKey: "side").flatMap { try? JSONDecoder().decode(SideOrder.self, from: $0) } == model.side, "並びを覚えていない")
-            await pause(1)
-            shoot("side")
-            model.sideEditing = true
-            await until { main?.attachedSheet != nil }
-            await pause(1)
-            shoot("side-editor", window: main?.attachedSheet)
-            model.sideEditing = false
-            await until { main?.attachedSheet == nil }
-            model.side = SideOrder()
-            model.select(wallpaper)
-            await until { model.selected?.id == wallpaper }
-
-            model.screen = .calendar
-            await until { !model.calendar.events.isEmpty && !model.calendar.loading }
-            await pause(1)
-            shoot("week")
-            // 予定を 1 時間下へ引きずる。
-            if let old = model.calendar.events.first(where: { $0.title == "定例会議" }) {
-                await drag("event", from: "event:定例会議", to: "event:定例会議", down: 1)
-                await until { model.calendar.events.first { $0.title == "定例会議" }?.start == old.start.addingTimeInterval(3600) }
-            }
-            model.calendar.mode = .day
-            await pause(1)
-            shoot("day")
-            model.calendar.mode = .week
-            // 予定を押すと吹き出し。添付の写真もその場に出る。
-            let meeting = model.calendar.events.first { $0.title == "面談" }!
-            model.calendar.day = meeting.start
-            await pause(1)
-            let spot = "\(meeting.id)|\(model.calendar.math.startOfDay(for: meeting.start).timeIntervalSince1970)"
-            model.calendar.opened = spot
-            await until { popover != nil }
-            await pause(1)
-            shoot("card", window: popover)
-            model.addAccount(hint: "hana@example.com", drive: true)
-            await until { model.driveAccounts.contains("hana@example.com") && !model.signingIn && !model.calendar.loading }
-            model.calendar.opened = spot
-            await until { model.driveFiles.count == 3 }
-            await pause(1)
-            shoot("card-files", window: popover)
-            PreviewWindow.show(model.driveFiles["drive-map-1"]!, title: "地図.png")
-            await pause(2)
-            shoot("file", window: PreviewWindow.window)
-            PreviewWindow.window?.close()
-            // 長いメモと添付のある予定を、編集の画面で開く。
-            model.calendar.edit(meeting)
-            await until { main?.attachedSheet != nil }
-            await pause(2)
-            shoot("editor", window: main?.attachedSheet)
-            model.calendar.form = nil
-            await until { main?.attachedSheet == nil }
-            // 空いた所を押すと、小さな入力欄。
-            await drag("slot", from: "event:面談", to: "event:面談", down: 5, start: 4)
-            await until { model.calendar.quick != nil && popover != nil }
-            await pause(1)
-            shoot("quick", window: popover)
-            shoot("quick-week")
-            model.calendar.quick = nil
-            model.calendar.day = Date()
-            // カレンダーだけの窓を開き、元の窓はメールに戻る。
-            model.openCalendarWindow()
-            await until { model.calendarWindow != nil && model.screen == .mail && !model.calendar.loading }
-            await pause(1)
-            shoot("calendar-window", window: model.calendarWindow)
-            model.showCalendar()
-            precondition(model.screen == .mail)
-            model.calendarWindow?.close()
-            await until { model.calendarWindow == nil }
-            model.showCalendar()
-            await until { model.screen == .calendar }
-            model.calendar.mode = .month
-            await pause(2)
-            shoot("month")
-            // ホイールで 1 週ずつ送る。
-            let top = model.calendar.days[0]
-            await drag("wheel", from: "month:ピアノ", to: "month:ピアノ", scroll: true)
-            await until { model.calendar.days[0] > top }
-            await pause(1)
-            shoot("month-rolled")
-            model.calendar.day = Date()
-            await pause(1)
-            if let e = model.calendar.events.first(where: { $0.title == "ピアノ" }) { model.calendar.edit(e) }
-            await until { main?.attachedSheet != nil }
-            await pause(2)
-            shoot("event", window: main?.attachedSheet)
-            // 予定を作って保存する。
-            var form = CalendarModel.Form(start: Date(), end: Date().addingTimeInterval(3600), calendar: "hana@example.com/hana@example.com")
-            form.title = "試験の予定"
-            form.rule = Recurrence(.weekly([Calendar.current.component(.weekday, from: Date())]), end: .count(4))
-            model.calendar.save(form, scope: .one)
-            await until { model.calendar.events.contains { $0.title == "試験の予定" } && main?.attachedSheet == nil }
-            model.screen = .mail
-
-            // 招待に返事をする。
-            let invited = ThreadKey(account: "hana@work.example", id: "invite")
-            model.open(.archive)
-            await until { model.visibleThreads.contains { $0.id == invited } }
-            model.select(invited)
-            await until { model.selected?.messages[0].invite != nil }
-            await model.answer(.accepted, model.selected!.messages[0].invite!, account: invited.account)
-            await until { model.answers["hana@work.example/invite-1@example.net"] == .accepted }
-            await pause(1)
-            shoot("invite")
-            model.open(.system("INBOX"))
-
-            // ラベルを作る。届いたメールを知らせる。
-            model.makeLabel("家/学校", "hana@example.com")
-            await until { model.labels["hana@example.com"]?.contains { $0.name == "家/学校" } == true }
-            let google = ProcessInfo.processInfo.environment["CLAUDEMAIL_FAKE_GOOGLE"] ?? "0"
-            _ = try? await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(google)/debug/arrive")!)
-            model.refresh(quiet: true)
-            await until { Notifier.shared.told == ["今とどいたメール"] && model.visibleThreads.contains { $0.threadID == "arrived" } }
-
-            // 添付をその場で見るファイルと、印刷の中身。
-            let paper = model.full[wallpaper]!.messages[0]
-            let looked = await model.preview(paper.attachments[0], account: wallpaper.account)
-            precondition(looked?.lastPathComponent == "見積書.pdf" && FileManager.default.fileExists(atPath: looked!.path))
-            let pdf = folder!.appendingPathComponent("print.pdf")
-            model.printMail(paper, account: wallpaper.account, in: main, to: pdf)
-            await until { FileManager.default.fileExists(atPath: pdf.path) }
-            await pause(1)
-
-            // 振り分けの設定は、許可を足してから開く。
-            model.addAccount(hint: "hana@example.com", settings: true)
-            await until { model.settingsAccounts.contains("hana@example.com") && !model.signingIn }
-            for name in ["accounts", "mail", "automatic", "claude"] {
-                model.settingsTab = name
-                if name == "automatic" { model.filterFrom = ThreadKey(account: "hana@example.com", id: "midori@example.net") }
-                let view = SettingsView()
-                let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 680), styleMask: [.titled], backing: .buffered, defer: false)
-                window.isReleasedWhenClosed = false
-                window.contentView = NSHostingView(rootView: view.environmentObject(model))
-                window.orderFront(nil)
+                // ダブルクリックで、1 通だけの窓を開く。
+                await drag("open", from: "row:news", to: "row:news")
+                await until { model.windows[news] != nil && model.full[news] != nil }
                 await pause(2)
-                shoot("settings-\(name)", window: window)
-                window.close()
-            }
+                shoot("mail-window", window: model.windows[news])
+                model.windows[news]?.close()
+                await until { model.windows.isEmpty }
+                model.select(wallpaper)
+                await until { model.selected?.id == wallpaper }
 
-            model.select(wallpaper)
-            await until { model.selected?.id == wallpaper }
-            // 控えが Mac に残り、開き直しても、本文も一覧も取り寄せ直さない。
-            await until { model.cache.mail("hana@example.com")?.list(.system("INBOX"))?.threads.contains { $0.threadID == "arrived" } == true }
-            await until { model.cache.body(wallpaper) != nil && !model.loading }
-            await pause(2)
-            _ = await calls()
-            model.select(news)
-            await until { model.selected?.id == news }
-            model.select(wallpaper)
-            await until { model.selected?.id == wallpaper }
-            model.open(.archive)
-            model.open(.system("INBOX"))
-            precondition(!model.allThreads.isEmpty)
-            await until { !model.loading }
-            await pause(1)
-            let used = await calls()
-            precondition(!used.contains { $0.hasPrefix("GET threads") }, "控えがあるのに読み直した：\(used)")
-            // 開いたままのメールを未読に戻すと、一覧に戻り、確認しても既読にならない。
-            model.select(wallpaper)
-            await until { model.selected?.id == wallpaper }
-            model.change([wallpaper], add: ["UNREAD"])
-            precondition(model.selectedID == nil)
-            await pause(1)
-            model.refresh(quiet: true)
-            await pause(2)
-            precondition(model.thread(wallpaper)?.unread == true)
-            // 返信を開くと、すぐ打てる。ほかの相手がいれば、全員に切り替えられる。
-            let meet = ThreadKey(account: "hana@work.example", id: "meeting")
-            model.select(meet)
-            await until { model.selected?.id == meet }
-            model.startReply()
-            await until { main?.firstResponder is NSTextView }
-            precondition(model.others(meet) == 1)
-            model.turnReply(meet, .replyAll)
-            precondition(model.outgoing[meet]?.cc.contains("sato@example.net") == true)
-            await pause(1)
-            shoot("reply-all")
-            model.discard(meet)
-            // 本文を書かずに転送できる。元の添付が付く。
-            model.select(wallpaper)
-            await until { model.selected?.id == wallpaper }
-            model.startReply(.forward)
-            await until { model.outgoing[wallpaper]?.files.count == 1 && !model.attaching.contains(wallpaper) }
-            precondition(model.outgoing[wallpaper]?.isEmpty == false)
-            await pause(1)
-            shoot("forward")
-            model.discard(wallpaper)
-            // メールの日時から予定を作る。
-            model.makeEvent(wallpaper)
-            await until { model.calendar.form != nil && main?.attachedSheet != nil }
-            precondition(Calendar.current.dateComponents([.month, .day], from: model.calendar.form!.start) == DateComponents(month: 1, day: 15))
-            await pause(1)
-            shoot("make-event", window: main?.attachedSheet)
-            model.calendar.form = nil
-            await until { main?.attachedSheet == nil }
-            model.showMail()
-            // 左の欄を隠して、狭い窓で見る。
-            model.sidebar = false
-            main?.setContentSize(NSSize(width: 720, height: 780))
-            await pause(1)
-            shoot("small")
-            model.sidebar = true
-            main?.setContentSize(NSSize(width: 1280, height: 800))
-            model.activity = [:]
-            await pause(1)
-            model.select(wallpaper)
-            await until { model.selected?.id == wallpaper }
-            _ = model.handOff(wallpaper, id: "TESTTEST")
-            mark("ready")
-            await until { model.outgoing[wallpaper] != nil }
-            await pause(1)
-            shoot("draft")
-            // 人が 1 行を打ち直したのと同じ操作をする。
-            if let view = find(in: main?.contentView) {
-                let range = (view.string as NSString).range(of: "家具の移動は、こちらで済ませておきます。")
-                view.insertText("家具は前日までに、こちらで動かしておきます。", replacementRange: range)
-            }
-            main?.setContentSize(NSSize(width: 1920, height: 1080))
-            await pause(1)
-            shoot("display")
-            main?.setContentSize(NSSize(width: 900, height: 780))
-            await pause(1)
-            shoot("narrow")
-            mark("edited")
-            await until { model.pending[wallpaper] != nil }
-            model.pending[wallpaper] = nil
-            await until { model.saved[wallpaper] != nil }
-            model.send(wallpaper)
-            await until { model.sending.isEmpty && model.outgoing[wallpaper] == nil }
-            main?.setContentSize(NSSize(width: 1280, height: 800))
-            model.composeNew()
-            await pause(1)
-            shoot("new")
-            // 宛先の候補を出し、Enter で選ぶ。
-            if let field = addressField("宛先", in: main?.contentView) {
-                main?.makeFirstResponder(field)
-                (field.currentEditor() as? NSTextView)?.insertText("写真", replacementRange: NSRange(location: 0, length: 0))
+                // 本物のマウスで、一覧から左のラベルへ引きずる。
+                let trip = ThreadKey(account: "hana@example.com", id: "trip")
+                await drag("mail", from: "row:trip", to: "folder:住まい")
+                await until { !model.visibleThreads.contains { $0.id == trip } && model.lastUndo != nil }
+                model.lastUndo?()
+                await until { model.thread(trip)?.labels.isSuperset(of: ["INBOX", "Label_2"]) == true }
+                precondition(model.thread(trip)?.labels.contains("Label_1") == false)
+                // 2 件をまとめてアーカイブし、アーカイブの一覧に出るのを見て、元に戻す。
+                model.click(trip, .command)
+                await until { rows["wallpaper"]?[0] == true && rows["trip"]?[0] == true && rows["news"]?[0] == false }
                 await pause(1)
-                shoot("suggest")
-                (field.currentEditor() as? NSTextView)?.doCommand(by: #selector(NSResponder.insertNewline(_:)))
-            }
-            await until { model.newKey.flatMap { model.outgoing[$0]?.to } == "写真クラブ <club@example.org>, " }
-            // 書きかけを保存し、下書きの一覧から開くと、すぐ続きを書ける。
-            let new = model.newKey!
-            model.edit(new) { $0.subject = "新年会"; $0.draft = Draft(text: "少し遅れて行きます。\n場所はここです：地図\n") }
-            await pause(1)
-            // 太字、色、リンク、画像。
-            if let view = find(in: main?.contentView), let editor = view.delegate as? DraftEditor.Coordinator {
-                let text = view.string as NSString
-                view.setSelectedRange(text.range(of: "少し遅れて"))
-                editor.toggleBold()
-                editor.apply { $0.color = "#B3261E" }
-                view.setSelectedRange(text.range(of: "地図"))
-                editor.apply { $0.link = "https://example.org/map" }
-                view.setSelectedRange(NSRange(location: text.length, length: 0))
-                editor.add(NSImage(size: NSSize(width: 240, height: 120), flipped: false) { NSColor.systemTeal.setFill(); $0.fill(); return true })
-                view.insertText("\n以上です。", replacementRange: view.selectedRange())
-                // 行を消しても跡が残らないよう、入力部分は欄の下まである。
-                let end = (view.string as NSString).length
-                view.insertText("\n\n消す行", replacementRange: NSRange(location: end, length: 0))
-                await pause(0.5)
-                view.insertText("", replacementRange: NSRange(location: end, length: (view.string as NSString).length - end))
-                await pause(0.5)
-                precondition(view.frame.height >= view.enclosingScrollView!.contentSize.height)
-            }
-            await pause(1)
-            shoot("rich")
-            let draft = model.outgoing[new]!.draft
-            precondition(draft.images.count == 1 && draft.styles.count == 3 && draft.styles[0].bold && draft.styles[0].color != nil, "\(draft.styles)")
-            await until { model.saved[new] != nil }
-            model.open(.system("DRAFT"))
-            await until { model.visibleThreads.count == 1 }
-            model.select(model.visibleThreads[0].id)
-            await until { model.newKey == new }
-            // ファイルを引っぱってきて離すと、本文の上でも、宛先のあたりでも添付になる。
-            await until { find(in: main?.contentView) != nil }
-            await pause(1)
-            if let body = find(in: main?.contentView), let to = addressField("宛先", in: main?.contentView), let window = main {
-                if let screen = NSScreen.screens.first { window.setFrameOrigin(NSPoint(x: screen.frame.minX, y: window.frame.minY)) }
-                let low = window.convertPoint(toScreen: body.convert(NSPoint(x: body.visibleRect.midX, y: body.visibleRect.maxY - 20), to: nil))
-                let row = window.convertPoint(toScreen: to.convert(NSPoint(x: -20, y: to.bounds.midY), to: nil))
-                await dropFile("写真.png", at: low)
-                await until { model.outgoing[new]?.files.map(\.name) == ["写真.png"] }
-                await dropFile("メモ.txt", at: row)
-                await until { model.outgoing[new]?.files.map(\.name) == ["写真.png", "メモ.txt"] }
+                shoot("bulk")
+                model.move(model.targets, to: .archive)
+                await until { model.lastUndo != nil && !model.visibleThreads.contains { $0.id == trip || $0.id == wallpaper } }
+                model.open(.archive)
+                await until { model.visibleThreads.count == 4 }
                 await pause(1)
-                shoot("dropped")
-            }
-            model.discard(new)
-            await pause(1)
-            // 残った下書きを 3 つに分け、下書きだけを片づける。受け取ったメールは残る。
-            if let api = try? model.gmail("hana@example.com") {
-                func left(_ text: String, thread: String?) async -> String? {
-                    var mail = Outgoing(account: "hana@example.com")
-                    (mail.to, mail.subject, mail.threadID, mail.draft) = ("yado@example.net", "下書きの試験", thread, Draft(text: text))
-                    return try? await api.saveDraft(mail.mime(senderName: "はな", final: false), thread: thread, id: nil)
+                await until { model.visibleThreads.allSatisfy { rows[$0.threadID]?[0] == false } }
+                shoot("archive")
+                // 検索の結果から範囲で選ぶ。色の付いた行と、動くメールが、ぴったり同じになる。
+                model.query = "の"
+                model.search()
+                let insurance = ThreadKey(account: "hana@example.com", id: "insurance")
+                await until { !model.loading && Set(model.visibleThreads.map(\.id)).isSuperset(of: [wallpaper, trip, insurance]) }
+                let found = model.visibleThreads.map(\.id), range = Array(found[found.firstIndex(of: wallpaper)!...found.firstIndex(of: trip)!])
+                model.click(wallpaper, [])
+                await until { model.selected?.id == wallpaper }
+                model.click(trip, .shift)
+                await until { found.allSatisfy { rows[$0.id]?[0] == range.contains($0) } }
+                precondition(model.targets == range && !range.contains(insurance), "選んだ行と、動かす相手が違う")
+                await pause(1)
+                shoot("search-range")
+                let before = Set(found.filter { model.thread($0)!.labels.contains("INBOX") })
+                precondition(before.isDisjoint(with: [wallpaper, trip]))
+                // 受信トレイへ移す。選んだものだけが動き、選択は外れる。
+                model.move(model.targets, to: .inbox)
+                await until { model.picked.isEmpty && found.allSatisfy { rows[$0.id]?[0] == false } }
+                precondition(Set(found.filter { model.thread($0)!.labels.contains("INBOX") }) == before.union(range), "選んでいないメールまで動いた")
+                model.open(.system("INBOX"))
+                precondition(!model.allThreads.isEmpty, "前に見た一覧が、すぐ出ていない")
+                await until { model.visibleThreads.contains { $0.id == wallpaper } && model.visibleThreads.contains { $0.id == trip } }
+                // 下まで送ると、押さなくても続きを読み込む。
+                model.open(.system("SENT"))
+                await until { !model.loading && model.hasMore && model.visibleThreads.count >= 20 }
+                for _ in 0..<40 where model.hasMore {
+                    if let last = model.visibleThreads.last { model.select(last.id) }
+                    await pause(0.5)
                 }
-                _ = await left("前に書いた返信", thread: "trip")
-                var sent = Outgoing(account: "hana@example.com")
-                (sent.to, sent.subject, sent.draft) = ("yado@example.net", "下書きの試験", Draft(text: "返信しました"))
-                try? await api.send(sent.mime(senderName: "はな", final: true), thread: "trip")
-                _ = await left("", thread: nil)
-                let writing = await left("まだ途中です", thread: nil)
-                model.open(.system("DRAFT"))
-                model.beginSweep()
-                await until { model.leftDrafts?.count == 3 }
-                precondition(Set(model.leftDrafts!.map(\.kind)) == Set(LeftDraft.Kind.allCases))
+                await until { !model.hasMore && model.visibleThreads.count >= 61 }
+                // 受信トレイをすべて既読にして、元に戻す。左の未読の数も合う。
+                let box = Folder.system("INBOX")
+                model.open(box)
+                await until { model.countText(box) == "（1）" && rows["meeting"]?[1] == true }
                 await pause(1)
-                shoot("sweep", window: main?.attachedSheet)
-                let drop = model.leftDrafts!.filter { $0.kind != .unfinished }.map { (thread: $0.thread, message: $0.message.id) }
-                model.endSweep()
-                model.trashDrafts(drop)
-                await until { !model.loading && model.visibleThreads.count == 1 }
+                shoot("unread")
+                model.readAll(box)
+                await until { model.clearing == nil && model.countText(box) == "" && rows["meeting"]?[1] == false }
+                await until { model.toast?.text == "「受信トレイ」の 1 通を既読にしました" }
+                model.toast?.action()
+                await until { model.countText(box) == "（1）" && rows["meeting"]?[1] == true }
+                // 左の欄：開いている項目を隠すと受信トレイに戻る。順番も変わり、覚える。
+                let all = AppModel.mainKeys
+                model.open(.system("SENT"))
+                model.hideSide("SENT", true)
+                await until { model.folder == box }
+                model.hideSide(Folder.all.sideKey, true)
+                model.stepSide("TRASH", -1, in: all)
+                let shown = model.side.shown(all)
+                precondition(!shown.contains("SENT") && !shown.contains(Folder.all.sideKey) && shown.count == all.count - 2, "隠した項目が残っている")
+                precondition(UserDefaults.standard.data(forKey: "side").flatMap { try? JSONDecoder().decode(SideOrder.self, from: $0) } == model.side, "並びを覚えていない")
+                await pause(1)
+                shoot("side")
+                model.sideEditing = true
+                await until { main?.attachedSheet != nil }
+                await pause(1)
+                shoot("side-editor", window: main?.attachedSheet)
+                model.sideEditing = false
+                await until { main?.attachedSheet == nil }
+                model.side = SideOrder()
+            }
+            // どの区切りから始めても、この 2 通は読んである。
+            for key in [news, wallpaper] {
+                model.select(key)
+                await until { model.selected?.id == key && model.full[key] != nil }
+            }
+
+            if on("calendar") {
+                model.screen = .calendar
+                await until { !model.calendar.events.isEmpty && !model.calendar.loading }
+                await pause(1)
+                shoot("week")
+                // 予定を 1 時間下へ引きずる。
+                if let old = model.calendar.events.first(where: { $0.title == "定例会議" }) {
+                    await drag("event", from: "event:定例会議", to: "event:定例会議", down: 1)
+                    await until { model.calendar.events.first { $0.title == "定例会議" }?.start == old.start.addingTimeInterval(3600) }
+                }
+                model.calendar.mode = .day
+                await pause(1)
+                shoot("day")
+                model.calendar.mode = .week
+                // 予定を押すと吹き出し。添付の写真もその場に出る。
+                let meeting = model.calendar.events.first { $0.title == "面談" }!
+                model.calendar.day = meeting.start
+                await pause(1)
+                let spot = "\(meeting.id)|\(model.calendar.math.startOfDay(for: meeting.start).timeIntervalSince1970)"
+                model.calendar.opened = spot
+                await until { popover != nil }
+                await pause(1)
+                shoot("card", window: popover)
+                model.addAccount(hint: "hana@example.com", drive: true)
+                await until { model.driveAccounts.contains("hana@example.com") && !model.signingIn && !model.calendar.loading }
+                model.calendar.opened = spot
+                await until { model.driveFiles.count == 3 }
+                await pause(1)
+                shoot("card-files", window: popover)
+                PreviewWindow.show(model.driveFiles["drive-map-1"]!, title: "地図.png")
                 await pause(2)
-                precondition(model.visibleThreads.count == 1)
-                if let writing { try? await api.deleteDraft(writing) }
+                shoot("file", window: PreviewWindow.window)
+                PreviewWindow.window?.close()
+                // 長いメモと添付のある予定を、編集の画面で開く。
+                model.calendar.edit(meeting)
+                await until { main?.attachedSheet != nil }
+                await pause(2)
+                shoot("editor", window: main?.attachedSheet)
+                model.calendar.form = nil
+                await until { main?.attachedSheet == nil }
+                // 空いた所を押すと、小さな入力欄。
+                await drag("slot", from: "event:面談", to: "event:面談", down: 5, start: 4)
+                await until { model.calendar.quick != nil && popover != nil }
                 await pause(1)
+                shoot("quick", window: popover)
+                shoot("quick-week")
+                model.calendar.quick = nil
+                model.calendar.day = Date()
+                // カレンダーだけの窓を開き、元の窓はメールに戻る。
+                model.openCalendarWindow()
+                await until { model.calendarWindow != nil && model.screen == .mail && !model.calendar.loading }
+                await pause(1)
+                shoot("calendar-window", window: model.calendarWindow)
+                model.showCalendar()
+                precondition(model.screen == .mail)
+                model.calendarWindow?.close()
+                await until { model.calendarWindow == nil }
+                model.showCalendar()
+                await until { model.screen == .calendar }
+                model.calendar.mode = .month
+                await pause(2)
+                shoot("month")
+                // ホイールで 1 週ずつ送る。
+                let top = model.calendar.days[0]
+                await drag("wheel", from: "month:ピアノ", to: "month:ピアノ", scroll: true)
+                await until { model.calendar.days[0] > top }
+                await pause(1)
+                shoot("month-rolled")
+                model.calendar.day = Date()
+                await pause(1)
+                if let e = model.calendar.events.first(where: { $0.title == "ピアノ" }) { model.calendar.edit(e) }
+                await until { main?.attachedSheet != nil }
+                await pause(2)
+                shoot("event", window: main?.attachedSheet)
+                // 予定を作って保存する。
+                var form = CalendarModel.Form(start: Date(), end: Date().addingTimeInterval(3600), calendar: "hana@example.com/hana@example.com")
+                form.title = "試験の予定"
+                form.rule = Recurrence(.weekly([Calendar.current.component(.weekday, from: Date())]), end: .count(4))
+                model.calendar.save(form, scope: .one)
+                await until { model.calendar.events.contains { $0.title == "試験の予定" } && main?.attachedSheet == nil }
+                model.screen = .mail
+            }
+
+            if on("mail") {
+                // 招待に返事をする。
+                let invited = ThreadKey(account: "hana@work.example", id: "invite")
+                model.open(.archive)
+                await until { model.visibleThreads.contains { $0.id == invited } }
+                model.select(invited)
+                await until { model.selected?.messages[0].invite != nil }
+                await model.answer(.accepted, model.selected!.messages[0].invite!, account: invited.account)
+                await until { model.answers["hana@work.example/invite-1@example.net"] == .accepted }
+                await pause(1)
+                shoot("invite")
+                model.open(.system("INBOX"))
+
+                // ラベルを作る。届いたメールを知らせる。
+                model.makeLabel("家/学校", "hana@example.com")
+                await until { model.labels["hana@example.com"]?.contains { $0.name == "家/学校" } == true }
+                let google = ProcessInfo.processInfo.environment["CLAUDEMAIL_FAKE_GOOGLE"] ?? "0"
+                _ = try? await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(google)/debug/arrive")!)
+                model.refresh(quiet: true)
+                await until { Notifier.shared.told == ["今とどいたメール"] && model.visibleThreads.contains { $0.threadID == "arrived" } }
+
+                // 添付をその場で見るファイルと、印刷の中身。
+                let paper = model.full[wallpaper]!.messages[0]
+                let looked = await model.preview(paper.attachments[0], account: wallpaper.account)
+                precondition(looked?.lastPathComponent == "見積書.pdf" && FileManager.default.fileExists(atPath: looked!.path))
+                let pdf = folder!.appendingPathComponent("print.pdf")
+                model.printMail(paper, account: wallpaper.account, in: main, to: pdf)
+                await until { FileManager.default.fileExists(atPath: pdf.path) }
+                await pause(1)
+
+                // 振り分けの設定は、許可を足してから開く。
+                model.addAccount(hint: "hana@example.com", settings: true)
+                await until { model.settingsAccounts.contains("hana@example.com") && !model.signingIn }
+                for name in ["accounts", "mail", "automatic", "claude"] {
+                    model.settingsTab = name
+                    if name == "automatic" { model.filterFrom = ThreadKey(account: "hana@example.com", id: "midori@example.net") }
+                    let view = SettingsView()
+                    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 680), styleMask: [.titled], backing: .buffered, defer: false)
+                    window.isReleasedWhenClosed = false
+                    window.contentView = NSHostingView(rootView: view.environmentObject(model))
+                    window.orderFront(nil)
+                    await pause(2)
+                    shoot("settings-\(name)", window: window)
+                    window.close()
+                }
+
+                model.select(wallpaper)
+                await until { model.selected?.id == wallpaper }
+                // 控えが Mac に残り、開き直しても、本文も一覧も取り寄せ直さない。
+                await until { model.cache.mail("hana@example.com")?.list(.system("INBOX"))?.threads.contains { $0.threadID == "arrived" } == true }
+                await until { model.cache.body(wallpaper) != nil && !model.loading }
+                await pause(2)
+                _ = await calls()
+                model.select(news)
+                await until { model.selected?.id == news }
+                model.select(wallpaper)
+                await until { model.selected?.id == wallpaper }
+                model.open(.archive)
+                model.open(.system("INBOX"))
+                precondition(!model.allThreads.isEmpty)
+                await until { !model.loading }
+                await pause(1)
+                let used = await calls()
+                precondition(!used.contains { $0.hasPrefix("GET threads") }, "控えがあるのに読み直した：\(used)")
+                // 開いたままのメールを未読に戻すと、一覧に戻り、確認しても既読にならない。
+                model.select(wallpaper)
+                await until { model.selected?.id == wallpaper }
+                model.change([wallpaper], add: ["UNREAD"])
+                precondition(model.selectedID == nil)
+                await pause(1)
+                model.refresh(quiet: true)
+                await pause(2)
+                precondition(model.thread(wallpaper)?.unread == true)
+                // 返信を開くと、すぐ打てる。ほかの相手がいれば、全員に切り替えられる。
+                let meet = ThreadKey(account: "hana@work.example", id: "meeting")
+                model.select(meet)
+                await until { model.selected?.id == meet }
+                model.startReply()
+                await until { main?.firstResponder is NSTextView }
+                precondition(model.others(meet) == 1)
+                model.turnReply(meet, .replyAll)
+                precondition(model.outgoing[meet]?.cc.contains("sato@example.net") == true)
+                await pause(1)
+                shoot("reply-all")
+                model.discard(meet)
+                // 本文を書かずに転送できる。元の添付が付く。
+                model.select(wallpaper)
+                await until { model.selected?.id == wallpaper }
+                model.startReply(.forward)
+                await until { model.outgoing[wallpaper]?.files.count == 1 && !model.attaching.contains(wallpaper) }
+                precondition(model.outgoing[wallpaper]?.isEmpty == false)
+                await pause(1)
+                shoot("forward")
+                model.discard(wallpaper)
+                // メールの日時から予定を作る。
+                model.makeEvent(wallpaper)
+                await until { model.calendar.form != nil && main?.attachedSheet != nil }
+                precondition(Calendar.current.dateComponents([.month, .day], from: model.calendar.form!.start) == DateComponents(month: 1, day: 15))
+                await pause(1)
+                shoot("make-event", window: main?.attachedSheet)
+                model.calendar.form = nil
+                await until { main?.attachedSheet == nil }
+                model.showMail()
+                // 左の欄を隠して、狭い窓で見る。
+                model.sidebar = false
+                main?.setContentSize(NSSize(width: 720, height: 780))
+                await pause(1)
+                shoot("small")
+                model.sidebar = true
+                main?.setContentSize(NSSize(width: 1280, height: 800))
+            }
+            if on("write") {
+                model.activity = [:]
+                await pause(1)
+                model.select(wallpaper)
+                await until { model.selected?.id == wallpaper }
+                _ = model.handOff(wallpaper, id: "TESTTEST")
+                mark("ready")
+                await until { model.outgoing[wallpaper] != nil }
+                await pause(1)
+                shoot("draft")
+                // 人が 1 行を打ち直したのと同じ操作をする。
+                if let view = find(in: main?.contentView) {
+                    let range = (view.string as NSString).range(of: "家具の移動は、こちらで済ませておきます。")
+                    view.insertText("家具は前日までに、こちらで動かしておきます。", replacementRange: range)
+                }
+                main?.setContentSize(NSSize(width: 1920, height: 1080))
+                await pause(1)
+                shoot("display")
+                main?.setContentSize(NSSize(width: 900, height: 780))
+                await pause(1)
+                shoot("narrow")
+                mark("edited")
+                await until { model.pending[wallpaper] != nil }
+                model.pending[wallpaper] = nil
+                await until { model.saved[wallpaper] != nil }
+                model.send(wallpaper)
+                await until { model.sending.isEmpty && model.outgoing[wallpaper] == nil }
+                main?.setContentSize(NSSize(width: 1280, height: 800))
+                model.composeNew()
+                await pause(1)
+                shoot("new")
+                // 宛先の候補を出し、Enter で選ぶ。
+                if let field = addressField("宛先", in: main?.contentView) {
+                    main?.makeFirstResponder(field)
+                    (field.currentEditor() as? NSTextView)?.insertText("写真", replacementRange: NSRange(location: 0, length: 0))
+                    await pause(1)
+                    shoot("suggest")
+                    (field.currentEditor() as? NSTextView)?.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+                }
+                await until { model.newKey.flatMap { model.outgoing[$0]?.to } == "写真クラブ <club@example.org>, " }
+                // 書きかけを保存し、下書きの一覧から開くと、すぐ続きを書ける。
+                let new = model.newKey!
+                model.edit(new) { $0.subject = "新年会"; $0.draft = Draft(text: "少し遅れて行きます。\n場所はここです：地図\n") }
+                await pause(1)
+                // 太字、色、リンク、画像。
+                if let view = find(in: main?.contentView), let editor = view.delegate as? DraftEditor.Coordinator {
+                    let text = view.string as NSString
+                    view.setSelectedRange(text.range(of: "少し遅れて"))
+                    editor.toggleBold()
+                    editor.apply { $0.color = "#B3261E" }
+                    view.setSelectedRange(text.range(of: "地図"))
+                    editor.apply { $0.link = "https://example.org/map" }
+                    view.setSelectedRange(NSRange(location: text.length, length: 0))
+                    editor.add(NSImage(size: NSSize(width: 240, height: 120), flipped: false) { NSColor.systemTeal.setFill(); $0.fill(); return true })
+                    view.insertText("\n以上です。", replacementRange: view.selectedRange())
+                    // 行を消しても跡が残らないよう、入力部分は欄の下まである。
+                    let end = (view.string as NSString).length
+                    view.insertText("\n\n消す行", replacementRange: NSRange(location: end, length: 0))
+                    await pause(0.5)
+                    view.insertText("", replacementRange: NSRange(location: end, length: (view.string as NSString).length - end))
+                    await pause(0.5)
+                    precondition(view.frame.height >= view.enclosingScrollView!.contentSize.height)
+                }
+                await pause(1)
+                shoot("rich")
+                let draft = model.outgoing[new]!.draft
+                precondition(draft.images.count == 1 && draft.styles.count == 3 && draft.styles[0].bold && draft.styles[0].color != nil, "\(draft.styles)")
+                await until { model.saved[new] != nil }
+                model.open(.system("DRAFT"))
+                await until { model.visibleThreads.count == 1 }
+                model.select(model.visibleThreads[0].id)
+                await until { model.newKey == new }
+                // ファイルを引っぱってきて離すと、本文の上でも、宛先のあたりでも添付になる。
+                await until { find(in: main?.contentView) != nil }
+                await pause(1)
+                if let body = find(in: main?.contentView), let to = addressField("宛先", in: main?.contentView), let window = main {
+                    if let screen = NSScreen.screens.first { window.setFrameOrigin(NSPoint(x: screen.frame.minX, y: window.frame.minY)) }
+                    let low = window.convertPoint(toScreen: body.convert(NSPoint(x: body.visibleRect.midX, y: body.visibleRect.maxY - 20), to: nil))
+                    let row = window.convertPoint(toScreen: to.convert(NSPoint(x: -20, y: to.bounds.midY), to: nil))
+                    await dropFile("写真.png", at: low)
+                    await until { model.outgoing[new]?.files.map(\.name) == ["写真.png"] }
+                    await dropFile("メモ.txt", at: row)
+                    await until { model.outgoing[new]?.files.map(\.name) == ["写真.png", "メモ.txt"] }
+                    await pause(1)
+                    shoot("dropped")
+                }
+                model.discard(new)
+                await pause(1)
+                // 残った下書きを 3 つに分け、下書きだけを片づける。受け取ったメールは残る。
+                if let api = try? model.gmail("hana@example.com") {
+                    func left(_ text: String, thread: String?) async -> String? {
+                        var mail = Outgoing(account: "hana@example.com")
+                        (mail.to, mail.subject, mail.threadID, mail.draft) = ("yado@example.net", "下書きの試験", thread, Draft(text: text))
+                        return try? await api.saveDraft(mail.mime(senderName: "はな", final: false), thread: thread, id: nil)
+                    }
+                    _ = await left("前に書いた返信", thread: "trip")
+                    var sent = Outgoing(account: "hana@example.com")
+                    (sent.to, sent.subject, sent.draft) = ("yado@example.net", "下書きの試験", Draft(text: "返信しました"))
+                    try? await api.send(sent.mime(senderName: "はな", final: true), thread: "trip")
+                    _ = await left("", thread: nil)
+                    let writing = await left("まだ途中です", thread: nil)
+                    model.open(.system("DRAFT"))
+                    model.beginSweep()
+                    await until { model.leftDrafts?.count == 3 }
+                    precondition(Set(model.leftDrafts!.map(\.kind)) == Set(LeftDraft.Kind.allCases))
+                    await pause(1)
+                    shoot("sweep", window: main?.attachedSheet)
+                    let drop = model.leftDrafts!.filter { $0.kind != .unfinished }.map { (thread: $0.thread, message: $0.message.id) }
+                    model.endSweep()
+                    model.trashDrafts(drop)
+                    await until { !model.loading && model.visibleThreads.count == 1 }
+                    await pause(2)
+                    precondition(model.visibleThreads.count == 1)
+                    if let writing { try? await api.deleteDraft(writing) }
+                    await pause(1)
+                }
             }
             mark("done")
         }

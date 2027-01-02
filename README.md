@@ -34,12 +34,12 @@ Gmail と Google カレンダーを扱う macOS のアプリ。読んでいる�
 新しい版を出すときは、`VERSION` を上げ、`CHANGELOG.md` に同じ番号の見出しと内容を書いて push する。push では試験だけを行い、公開はしない。試験に合格した `app/dist` の zip と dmg を、Releases の画面で手で公開する。Actions の「Mac アプリ」を手で実行したときだけ、試験の後に Actions が公開する。
 
 ## 自分の Mac で試験する
-試験は GitHub の Mac で自動で行う。自分の Mac（Apple シリコン、macOS 15 以降）でも同じ試験ができ、順番待ちがない。
+試験は GitHub の Mac で自動で行う（これも変えた所に関わる分だけ）。自分の Mac（Apple シリコン、macOS 15 以降）でも同じ試験ができ、順番待ちがない。
 
 1. ターミナルに貼って準備する（最初の 1 回だけ。Apple の開発ツールと Node.js を入れ、`~/Claude/ClaudeMail` にソースを置き、続けて試験をする。macOS が出す「画面収録」と「アクセシビリティ」の許可だけは、手でオンにする）
    ```
    bash -c "$(curl -fsSL https://raw.githubusercontent.com/Barista9409/ClaudeMail/HEAD/scripts/setup-mac.sh)"
    ```
-2. 2 回目からの試験：`~/Claude/ClaudeMail/scripts/test-mac.sh`。途中の 1〜2 分はマウスが自動で動く
+2. 2 回目からの試験：`~/Claude/ClaudeMail/scripts/test-mac.sh`。前に合格したときから変えた所に関わる試験だけを行う（決め方は `scripts/scope.sh`。全部なら `test-mac.sh all`、一部なら `test-mac.sh list` など）。途中でマウスが自動で動く
 
 普段使っている ClaudeMail の設定やメールには触らない（見本の偽 Google につなぐ）。公開は手で行う。

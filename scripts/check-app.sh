@@ -5,6 +5,14 @@ cd "$(dirname "$0")/.."
 SHOTS="$PWD/app/dist/shots"
 rm -rf "$SHOTS"
 mkdir -p "$SHOTS"
+export CLAUDEMAIL_TEST_PARTS=${CLAUDEMAIL_TEST_PARTS:-list calendar mail write}
+echo "区切り：$CLAUDEMAIL_TEST_PARTS"
+DRAGS=
+for part in $CLAUDEMAIL_TEST_PARTS; do case $part in
+  list) DRAGS="$DRAGS group open mail" ;;
+  calendar) DRAGS="$DRAGS event slot wheel" ;;
+  write) DRAGS="$DRAGS file-body file-head" ;;
+esac; done
 PORT=${CLAUDEMAIL_TEST_PORT:-8765}
 REPORTS="$HOME/Library/Logs/DiagnosticReports"
 # 普段使っている ClaudeMail の設定やファイルに触らないよう、別の名前の写しで試す。
@@ -24,7 +32,7 @@ crashed() {
 node test/fake-google.mjs $PORT & GOOGLE=$!
 APP=
 swiftc -O scripts/drag.swift -o app/dist/drag
-(for name in group open mail event slot wheel file-body file-head; do
+(for name in $DRAGS; do
   while [ ! -s "$SHOTS/drag-$name" ]; do sleep 0.2; done
   app/dist/drag $(cat "$SHOTS/drag-$name")
 done) & MOUSE=$!

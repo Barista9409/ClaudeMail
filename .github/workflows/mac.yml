@@ -5,39 +5,67 @@ on:
   workflow_dispatch:
 permissions:
   contents: write
+  actions: read
 concurrency:
   group: mac-${{ github.sha }}
   cancel-in-progress: true
 jobs:
   build:
     runs-on: macos-15
+    # 区切りごとに単独で動くかを 1 回だけ確かめる。確かめたら外す。
+    strategy:
+      fail-fast: false
+      matrix:
+        app: ["list calendar mail write", list, calendar, mail, write]
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # 前に合格したコミットからの変更に関わる試験だけを行う。手で実行したときは全部。
+      - id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          BASE=
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            BASE=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/mac.yml/runs?status=success&branch=$GITHUB_REF_NAME&per_page=1" -q '.workflow_runs[0].head_sha // ""')
+          fi
+          PARTS=$(scripts/scope.sh "$BASE")
+          APP=$(tr ' ' '\n' <<<"$PARTS" | grep -xE 'list|calendar|mail|write' | paste -sd ' ' - || true)
+          echo "行う試験：$PARTS（$BASE から）"
+          echo "parts= $PARTS " >> "$GITHUB_OUTPUT"
+          echo "app=$APP" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - run: swift --version
       - name: 中心部分のテスト
+        if: contains(steps.scope.outputs.parts, ' core ')
         run: cd app && swift test
       - name: 組み立て
         run: scripts/build-app.sh
         env:
           BUILD_NUMBER: ${{ github.run_number }}
       - name: 拡張機能のテスト
+        if: contains(steps.scope.outputs.parts, ' extension ')
         run: cd extension && npm test
       - name: 動かして連携を確かめる
+        if: steps.scope.outputs.app != ''
+        env:
+          CLAUDEMAIL_TEST_PARTS: ${{ matrix.app }}
         run: scripts/check-app.sh
       - name: 更新の仕組みを確かめる
+        if: contains(steps.scope.outputs.parts, ' update ')
         run: scripts/check-update.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: 画面
+          name: 画面 ${{ matrix.app }}
           path: app/dist/shots
       - uses: actions/upload-artifact@v4
         with:
-          name: ClaudeMail
+          name: ClaudeMail ${{ matrix.app }}
           path: app/dist/ClaudeMail.dmg
       # 手で実行（Run workflow）し、VERSION を上げてあるときだけ、アプリの中の「更新」が見に行く場所に置く。
       - name: 新しい版を置く
