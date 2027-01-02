@@ -1,9 +1,0 @@
-<!doctype html><meta charset=utf-8><style>.e.empty p::before{content:attr(data-placeholder);color:#999;float:left;height:0}</style>
-<nav><button>新しいチャット</button><a href=#>履歴</a></nav><main id=log></main>
-<div class="e empty" id=e contenteditable=true role=textbox aria-multiline=true aria-label="Claude に書く"><p data-placeholder="返信する…"><br></p></div><button>送信</button>
-<script>const e=document.getElementById("e"),log=document.getElementById("log");let sent=[];
-const upd=()=>{e.classList.toggle("empty",!e.innerText.trim());const p=e.querySelector("p");if(p)p.dataset.placeholder="返信する…"};
-function put(t){e.innerHTML="";for(const l of (t||"").split("\n")){const p=document.createElement("p");p.textContent=l;if(!l)p.append(document.createElement("br"));e.append(p)}upd();e.focus()}
-function openChat(o){if(o.do=="new")log.innerHTML="";put(o.text)}
-e.addEventListener("input",upd);e.addEventListener("paste",ev=>{ev.preventDefault();document.execCommand("insertText",false,ev.clipboardData.getData("text/plain"));upd()});
-e.addEventListener("keydown",ev=>{if(ev.key=="Enter"&&!ev.shiftKey){ev.preventDefault();const t=e.innerText;if(!t.trim())return;sent.push({text:t,chat:log.children.length?"same":"new"});const d=document.createElement("div");d.textContent=t;log.append(d);put("")}});</script>

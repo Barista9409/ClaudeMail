@@ -79,9 +79,9 @@ extension AppModel {
             courierAllowed = await Courier.run("permit") == .sent
         }
     }
-    /// 許可を出して戻ってきたら、表示を直す。
-    func recheckCourier() {
-        guard linked, courierAllowed == false else { return }
+    /// 設定を開いたときや、許可を出して戻ってきたときに、表示を今の状態に合わせる。
+    func recheckCourier(always: Bool = false) {
+        guard linked, courierAllowed == false || always && courierAllowed == nil else { return }
         Task { if await Courier.run("check") == .sent { courierAllowed = true } }
     }
 

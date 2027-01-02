@@ -148,8 +148,9 @@ private struct ClaudeSettings: View {
         }
         .padding(28)
         .frame(maxWidth: .infinity, alignment: .topLeading)
-        .onAppear(perform: refresh)
+        .onAppear { refresh(); model.recheckCourier(always: true) }
         .onReceive(Timer.publish(every: 2, on: .main, in: .common).autoconnect()) { _ in refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in model.recheckCourier() }
     }
 
     private func refresh() {
