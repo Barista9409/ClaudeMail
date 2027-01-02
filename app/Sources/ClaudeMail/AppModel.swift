@@ -775,12 +775,12 @@ final class AppModel: ObservableObject {
                 if grouped, thread.labels.contains("INBOX") { Task { await readGroup(thread) } }
                 guard selectedID == key || windows[key] != nil else { return }
                 if byUser || reading {
-                    let new = Set(thread.messages.filter { $0.labels.contains("UNREAD") }.map(\.id))
+                    let new = Set(thread.live.filter { $0.labels.contains("UNREAD") }.map(\.id))
                     if fresh[key] != new { fresh[key] = new }
                     if !new.isEmpty { change([key], remove: ["UNREAD"]) }
                 }
                 // 下書きの一覧から開いたら、すぐ続きを書けるようにする。
-                if byUser, folder == .system("DRAFT"), let last = thread.messages.last(where: \.isDraft) {
+                if byUser, folder == .system("DRAFT"), let last = thread.live.last(where: \.isDraft) {
                     if outgoing[key] == nil { resume(last, in: thread) } else { composing.insert(key) }
                 }
             } catch {
@@ -884,7 +884,7 @@ final class AppModel: ObservableObject {
     func move(_ keys: [ThreadKey], to place: Place) {
         // 下書きの一覧では、受け取ったメールまで捨てないよう、下書きだけを移す。
         if place == .trash, scope == .system("DRAFT") {
-            let drafts = keys.flatMap { key in (thread(key)?.messages ?? []).filter(\.isDraft).map { (thread: key, message: $0.id) } }
+            let drafts = keys.flatMap { key in (thread(key)?.live ?? []).filter(\.isDraft).map { (thread: key, message: $0.id) } }
             guard !drafts.isEmpty, drafts.count == 1 || Self.sureToTrash(drafts.count) else { return }
             for key in keys where outgoing[key] != nil { close(key); draftIDs[key] = nil }
             if let id = selectedID, keys.contains(id) { selectedID = nil }
@@ -899,7 +899,9 @@ final class AppModel: ObservableObject {
         }
         let jobs = keys.compactMap { key -> (key: ThreadKey, change: LabelChange)? in
             guard let thread = thread(key) else { return nil }
-            let change = LabelChange(to: place, from: scope, labels: thread.labels)
+            // ゴミ箱を見ているときは、一部だけがゴミ箱にあるやり取りも、ゴミ箱から出せるようにする。
+            let labels = scope == .system("TRASH") ? thread.messages.reduce(into: Set()) { $0.formUnion($1.labels) } : thread.labels
+            let change = LabelChange(to: place, from: scope, labels: labels)
             return change.isEmpty ? nil : (key, change)
         }
         guard !jobs.isEmpty else { return }
@@ -951,7 +953,7 @@ final class AppModel: ObservableObject {
     private func leave(_ jobs: [(key: ThreadKey, change: LabelChange)], openNext: Bool) {
         let ids = visibleThreads.map(\.id)
         for job in jobs { apply(job.key, add: job.change.add, remove: job.change.remove) }
-        let gone = Set(jobs.map(\.key).filter { key in thread(key).map { !scope.holds($0.labels) } ?? true })
+        let gone = Set(jobs.map(\.key).filter { key in thread(key).map { !scope.holds($0) } ?? true })
         guard !gone.isEmpty else { return }
         for account in Set(gone.map(\.account)) { lists[account]?.threads.removeAll { gone.contains($0.id) } }
         let wasMany = !picked.isEmpty
@@ -1026,7 +1028,7 @@ final class AppModel: ObservableObject {
         if let now = outgoing[key] {
             if kind == .replyAll, now.kind == .reply { turnReply(key, .replyAll) }
             if (kind == .forward) != (now.kind == .forward) { toast = Toast(text: "書きかけがあるので、続きを開きました") }
-        } else if kind != .forward, let draft = thread.messages.last(where: \.isDraft) {
+        } else if kind != .forward, let draft = thread.live.last(where: \.isDraft) {
             // 前に保存した下書きがあれば、もう 1 つ作らずに、その続きを書く。消した後なら、新しく書く。
             composing.remove(key)
             resume(draft, in: thread) { [weak self] in

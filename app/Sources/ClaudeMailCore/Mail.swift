@@ -77,30 +77,36 @@ public struct MailThread: Identifiable, Equatable, Codable {
         self.messages = messages
     }
 
+    /// ゴミ箱に入れたものを除いたメール。全部がゴミ箱なら、そのまま。Gmail はゴミ箱のメールもやり取りに入れて渡すので、表示や返信ではこちらを使う。
+    public var live: [MailMessage] {
+        let kept = messages.filter { !$0.labels.contains("TRASH") }
+        return kept.isEmpty ? messages : kept
+    }
+
     public var subject: String {
-        let s = messages.first?.subject.trimmingCharacters(in: .whitespaces) ?? ""
+        let s = live.first?.subject.trimmingCharacters(in: .whitespaces) ?? ""
         return s.isEmpty ? "（件名なし）" : s
     }
     public var date: Date { messages.last?.date ?? .distantPast }
-    public var labels: Set<String> { messages.reduce(into: []) { $0.formUnion($1.labels) } }
+    public var labels: Set<String> { live.reduce(into: []) { $0.formUnion($1.labels) } }
     public var unread: Bool { labels.contains("UNREAD") }
     public var starred: Bool { labels.contains("STARRED") }
-    public var hasAttachment: Bool { messages.contains { !$0.attachments.isEmpty } }
+    public var hasAttachment: Bool { live.contains { !$0.attachments.isEmpty } }
     /// 返信の相手にする、いちばん新しい（下書きではない）メール。
-    public var latest: MailMessage? { messages.last { !$0.isDraft } }
+    public var latest: MailMessage? { live.last { !$0.isDraft } }
 
     /// 一覧に出す名前。送信済みと下書きでは宛先を出す。
     public func people(outgoing: Bool) -> String {
-        if outgoing, let last = messages.last {
+        if outgoing, let last = live.last {
             let to = MailAddress.parse(last.to).map(\.display).joined(separator: "、")
             return "宛先：" + (to.isEmpty ? "（なし）" : to)
         }
         var names: [String] = []
-        for m in messages where !m.isDraft {
+        for m in live where !m.isDraft {
             let name = m.from.email.lowercased() == account.lowercased() ? "自分" : m.from.display
             if !names.contains(name) { names.append(name) }
         }
-        return names.isEmpty ? "下書き" : names.joined(separator: "、") + (messages.count > 1 ? "（\(messages.count)）" : "")
+        return names.isEmpty ? "下書き" : names.joined(separator: "、") + (live.count > 1 ? "（\(live.count)）" : "")
     }
 
     public mutating func setLabels(add: Set<String> = [], remove: Set<String> = []) {

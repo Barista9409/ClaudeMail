@@ -105,7 +105,7 @@ public struct Outgoing: Equatable {
             // Gmail の画面で書いた下書きには、もう署名が入っている。
             includeSignature = !html.contains("gmail_signature")
         } else { draft = Draft(text: message.text) }
-        threadID = thread.messages.count > 1 ? thread.threadID : nil
+        threadID = thread.live.count > 1 ? thread.threadID : nil
         kind = threadID != nil ? .reply : quote.isEmpty ? .new : .forward
         references = message.references
         inReplyTo = thread.latest?.messageID ?? ""

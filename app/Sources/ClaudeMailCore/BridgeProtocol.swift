@@ -27,7 +27,7 @@ public struct ReadMailResult: Codable, Equatable {
     public var draft: String
 
     public init(thread: MailThread, knowledge: String, draft: String) {
-        mail = Mail(subject: thread.subject, account: thread.account, messages: thread.messages.filter { !$0.isDraft }.map {
+        mail = Mail(subject: thread.subject, account: thread.account, messages: thread.live.filter { !$0.isDraft }.map {
             Message(from: $0.from.full, to: $0.to, date: Outgoing.dateText($0.date), body: $0.text, attachments: $0.attachments.map(\.name))
         })
         self.knowledge = knowledge

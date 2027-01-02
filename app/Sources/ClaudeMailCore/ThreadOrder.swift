@@ -39,10 +39,10 @@ public enum ThreadOrder: String, CaseIterable, Sendable {
     /// 並べるのに使う相手の名前とアドレス。自分が返信したやり取りも、相手の名前で並べる。
     private static func person(_ t: MailThread, _ outgoing: Bool) -> (String, String) {
         if outgoing {
-            let to = t.messages.last.flatMap { MailAddress.parse($0.to).first }
+            let to = t.live.last.flatMap { MailAddress.parse($0.to).first }
             return (to?.display ?? "", to?.email.lowercased() ?? "")
         }
-        let received = t.messages.filter { !$0.isDraft }
+        let received = t.live.filter { !$0.isDraft }
         let from = (received.last { $0.from.email.lowercased() != t.account.lowercased() } ?? received.last)?.from
         return (from?.display ?? "", from?.email.lowercased() ?? "")
     }

@@ -35,7 +35,7 @@ public struct GroupBook: Codable, Equatable {
 
     private static func key(_ thread: MailThread, _ message: MailMessage) -> String { "\(thread.account)/\(message.id)" }
     private static func other(_ thread: MailThread) -> MailMessage? {
-        thread.messages.last { !$0.isDraft && $0.from.email.lowercased() != thread.account.lowercased() }
+        thread.live.last { !$0.isDraft && $0.from.email.lowercased() != thread.account.lowercased() }
     }
 
     /// `known` は、こちらから送ったことのある相手か。

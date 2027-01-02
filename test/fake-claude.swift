@@ -11,7 +11,7 @@ let app = NSApplication.shared
 app.setActivationPolicy(.regular)
 let menu = NSMenu(), item = NSMenuItem(), edit = NSMenu(title: "編集")
 edit.addItem(withTitle: "ペースト", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-edit.addItem(withTitle: "すべてを選択", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+edit.addItem(withTitle: "取り消す", action: Selector(("undo:")), keyEquivalent: "z")
 item.submenu = edit
 menu.addItem(item)
 app.mainMenu = menu
@@ -20,6 +20,7 @@ window.title = "Claude（試験）"
 let chat = NSTextField(wrappingLabelWithString: ""), field = Field(frame: NSRect(x: 20, y: 20, width: 560, height: 120))
 chat.frame = NSRect(x: 20, y: 160, width: 560, height: 220)
 field.isRichText = false
+field.allowsUndo = true
 window.contentView?.addSubview(chat)
 window.contentView?.addSubview(field)
 window.makeKeyAndOrderFront(nil)

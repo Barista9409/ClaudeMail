@@ -696,7 +696,10 @@ struct Reader: View {
     private var earlier: [MailMessage] { messages.earlier(unread: model.fresh[thread.id] ?? []) }
 
     private var composing: Bool { model.composing.contains(thread.id) && model.outgoing[thread.id] != nil }
-    private var messages: [MailMessage] { model.outgoing[thread.id] == nil ? thread.messages : thread.messages.filter { !$0.isDraft } }
+    private var messages: [MailMessage] {
+        let all = model.scope == .system("TRASH") ? thread.messages : thread.live
+        return model.outgoing[thread.id] == nil ? all : all.filter { !$0.isDraft }
+    }
 
     var body: some View {
         GeometryReader { geo in

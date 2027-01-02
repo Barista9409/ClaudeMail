@@ -272,7 +272,7 @@ struct ThreadDTO: Decodable {
     func thread(_ account: String) -> MailThread {
         let messages = messages ?? []
         return MailThread(account: account, threadID: id, historyID: historyId ?? "",
-                          snippet: HTMLText.decodeEntities(messages.last?.snippet ?? ""), messages: messages.map(\.mail))
+                          snippet: HTMLText.decodeEntities((messages.last { $0.labelIds?.contains("TRASH") != true } ?? messages.last)?.snippet ?? ""), messages: messages.map(\.mail))
     }
 }
 
