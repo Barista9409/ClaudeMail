@@ -12,7 +12,7 @@ has() { case " $PARTS " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
 # 前にここで合格したコミットからの変更だけを試す。引数 all なら全部、list などの名前なら、それだけ。
 PASSED=.git/claudemail-passed
 # この仕組みを入れる前に、全部合格した版。
-[ -f "$PASSED" ] || echo 283cfbb9370e6f3fec687270be0e256fc142bae5 > "$PASSED"
+[ -f "$PASSED" ] || echo f8553cd894abc5ad9620b33603928b8d404b1080 > "$PASSED"
 if [ "${1:-}" = all ]; then PARTS=$(scripts/scope.sh)
 elif [ $# -gt 0 ]; then PARTS="$*"
 else PARTS=$(scripts/scope.sh "$(cat "$PASSED" 2>/dev/null || true)"); fi
