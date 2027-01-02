@@ -403,19 +403,21 @@ enum SelfTest {
                 model.select(wallpaper)
                 await until { model.selected?.id == wallpaper }
                 _ = model.handOff(wallpaper, id: "TESTTEST")
-                // 拡張機能がまだ動いていなければ、下書きの表示先は選べない。動いたら選べる。
+                // 拡張機能がまだ動いていなければ、「反映する」は選べない。動いたら選べる。
                 precondition(!model.canFill)
                 await pause(1)
-                shoot("place-off")
+                shoot("fill-disabled")
                 mark("ready")
                 await until { model.outgoing[wallpaper] != nil && model.canFill }
-                model.draftInClaude = true
+                model.fillsDraft = false
+                model.ask(.rewrite, wish: "短く", about: wallpaper)
+                precondition(asked.last?.contains("返信欄に入れず") == true, "切っても返信欄に入る：\(asked)")
                 await pause(1)
-                shoot("place-claude")
-                model.draftInClaude = false
+                shoot("fill-off")
+                model.fillsDraft = true
                 // 下書きが入った後に直しを頼むと、2 回目でも、指示の入った Claude が開く。
                 model.ask(.rewrite, wish: "短く", about: wallpaper)
-                precondition(asked.last?.contains("返信欄に入れて") == true && asked.last?.hasSuffix("直したい点：短く") == true, "直しが渡っていない：\(asked)")
+                precondition(asked.last?.contains("この画面に見せてから入れて") == true && asked.last?.hasSuffix("直したい点：短く") == true, "直しが渡っていない：\(asked)")
                 precondition(model.continuedAsk?.key == wallpaper)
                 await pause(1)
                 shoot("draft")

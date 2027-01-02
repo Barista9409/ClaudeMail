@@ -114,8 +114,8 @@ final class AppModel: ObservableObject {
     @Published var pending: [ThreadKey: String] = [:]
     @Published var activity: [ThreadKey: String] = [:]
     @Published var knowledgeFile: URL { didSet { UserDefaults.standard.set(knowledgeFile.path, forKey: "knowledgeFile") } }
-    /// 下書きを、返信欄に入れてもらう代わりに、Claude の画面に出してもらう。
-    @Published var draftInClaude = UserDefaults.standard.bool(forKey: "draftInClaude") { didSet { UserDefaults.standard.set(draftInClaude, forKey: "draftInClaude") } }
+    /// Claude の下書きを返信欄にも入れてもらう。切っても、Claude の画面には出る。
+    @Published var fillsDraft = UserDefaults.standard.object(forKey: "fillsDraft") as? Bool ?? true { didSet { UserDefaults.standard.set(fillsDraft, forKey: "fillsDraft") } }
     /// 返信欄に入れてもらえるか。できなければ、下書きは Claude の画面に出る。
     var canFill: Bool { !alwaysInline && Self.extensionSeen != nil }
     @Published var alwaysInline: Bool { didSet { UserDefaults.standard.set(alwaysInline, forKey: "alwaysInline") } }
@@ -1292,7 +1292,7 @@ final class AppModel: ObservableObject {
     func askInSameChat() {
         guard let last = continuedAsk, let claude = Self.claudeApp, let id = handoffs.continued(last.key) else { return }
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(last.request.prompt(handoffID: id, wish: last.wish, here: draftInClaude), forType: .string)
+        NSPasteboard.general.setString(last.request.prompt(handoffID: id, wish: last.wish, fill: fillsDraft), forType: .string)
         activity[last.key] = "コピーしました。さっきのチャットで ⌘V、Enter を押してください"
         NSWorkspace.shared.openApplication(at: claude, configuration: NSWorkspace.OpenConfiguration())
     }
@@ -1314,8 +1314,8 @@ final class AppModel: ObservableObject {
                 ? "長いため、古い部分を省いて渡しました。Claude で Enter を押してください" : "Claude で Enter を押してください。答えはコピーして返信欄に貼れます"
         } else {
             if handoffs.continued(key) != nil { continuedAsk = (key, request, wish) }
-            prompt = request.prompt(handoffID: handOff(key), wish: wish, here: draftInClaude)
-            activity[key] = request == .rewrite && !draftInClaude ? "Claude で Enter を押すと、直した文がここに入ります" : "Claude で Enter を押してください"
+            prompt = request.prompt(handoffID: handOff(key), wish: wish, fill: fillsDraft)
+            activity[key] = request == .rewrite && fillsDraft ? "Claude で Enter を押すと、直した文がここに入ります" : "Claude で Enter を押してください"
         }
         let link = ClaudeRequest.link(prompt: prompt)
         if SelfTest.isOn { SelfTest.asked.append(prompt) } else { NSWorkspace.shared.open(link) }

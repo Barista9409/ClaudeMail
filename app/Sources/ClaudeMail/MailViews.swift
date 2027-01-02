@@ -863,8 +863,8 @@ struct ClaudeBar: View {
 
     @ViewBuilder private var status: some View {
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: 8) { notes; Spacer(minLength: 12); place }
-            VStack(alignment: .leading, spacing: 6) { HStack(spacing: 8) { notes }; place }
+            HStack(spacing: 8) { notes; Spacer(minLength: 12); fill }
+            VStack(alignment: .leading, spacing: 6) { HStack(spacing: 8) { notes }; fill }
         }
         .font(.system(size: 12))
         // Claude で拡張機能を入れて戻ってきたら、すぐ選べるようにする。
@@ -872,18 +872,12 @@ struct ClaudeBar: View {
         .onChange(of: [model.canFill], initial: true) { canFill = model.canFill }
     }
 
-    /// 下書きをどちらに出すか。拡張機能が動くまでは Claude にしか出せないので、選べない。
-    private var place: some View {
-        HStack(spacing: 6) {
-            Text("下書きの表示先").foregroundStyle(Theme.sub).fixedSize()
-            Picker("下書きの表示先", selection: Binding(get: { !canFill || model.draftInClaude }, set: { model.draftInClaude = $0 })) {
-                Text("Claude").tag(true)
-                Text("ClaudeMail").tag(false)
-            }
-            .pickerStyle(.segmented).labelsHidden().controlSize(.small).fixedSize().disabled(!canFill)
-        }
-        .help(canFill ? "返信の下書きを、Claude の画面に出すか、ClaudeMail の返信欄に入れるか"
-              : model.alwaysInline ? "設定で、拡張機能を使わないようにしています" : "拡張機能を入れると選べます")
+    /// 下書きを返信欄にも入れるか。拡張機能が動くまでは入れられないので、選べない。
+    private var fill: some View {
+        Toggle("Claude の下書きを反映する", isOn: Binding(get: { canFill && model.fillsDraft }, set: { model.fillsDraft = $0 }))
+            .toggleStyle(.switch).controlSize(.mini).fixedSize().disabled(!canFill)
+            .help(canFill ? "Claude が書いた返信の文を、ClaudeMail の返信欄にも入れる。切っても、Claude の画面には出る"
+                  : model.alwaysInline ? "設定で、拡張機能を使わないようにしています" : "拡張機能を入れると使えます")
     }
 
     @ViewBuilder private var notes: some View {
