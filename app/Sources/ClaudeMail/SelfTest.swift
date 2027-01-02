@@ -375,6 +375,7 @@ enum SelfTest {
             await until { find(in: main?.contentView) != nil }
             await pause(1)
             if let body = find(in: main?.contentView), let to = addressField("宛先", in: main?.contentView), let window = main {
+                if let screen = NSScreen.screens.first { window.setFrameOrigin(NSPoint(x: screen.frame.minX, y: window.frame.minY)) }
                 let low = window.convertPoint(toScreen: body.convert(NSPoint(x: body.visibleRect.midX, y: body.visibleRect.maxY - 20), to: nil))
                 let row = window.convertPoint(toScreen: to.convert(NSPoint(x: -20, y: to.bounds.midY), to: nil))
                 await dropFile("写真.png", at: low)
@@ -445,6 +446,15 @@ enum SelfTest {
         await until { spots[from] != nil && spots[to] != nil }
         await pause(0.5)
         guard let window = main, let screen = NSScreen.screens.first, let a = spots[from], let b = spots[to], let folder else { return }
+        // 試験の Mac は画面が窓より狭いことがある。つかむ所と離す所が、画面に入るように寄せる。
+        let (left, right) = (min(a.midX, b.midX), max(a.midX, b.midX))
+        let origin = window.frame.minX
+        let x0 = min(max(origin, screen.frame.minX + 20 - left), screen.frame.maxX - 20 - right)
+        if x0 != origin {
+            window.setFrameOrigin(NSPoint(x: x0, y: window.frame.minY))
+            await pause(0.5)
+        }
+        FileHandle.standardError.write(Data("ドラッグ \(name)：画面の幅 \(Int(screen.frame.width))、窓の左端 \(Int(origin)) → \(Int(window.frame.minX))、つかむ所 \(Int(a.midX))\n".utf8))
         let content = window.contentRect(forFrameRect: window.frame)
         let (x, y) = (content.minX, screen.frame.height - content.maxY)
         let line = "\(x + a.midX) \(y + a.midY + start * a.height) \(x + b.midX) \(y + b.midY + hours * a.height)" + (scroll ? " scroll" : "")
@@ -456,7 +466,7 @@ enum SelfTest {
         guard let window = main, let screen = NSScreen.screens.first, let folder else { return }
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(name)
         try? Data("試験".utf8).write(to: file)
-        let frame = NSRect(x: window.frame.minX + 40, y: window.frame.minY + 120, width: 60, height: 60)
+        let frame = NSRect(x: max(window.frame.minX, screen.frame.minX) + 40, y: window.frame.minY + 120, width: 60, height: 60)
         let finder = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
         finder.isReleasedWhenClosed = false
         finder.level = .floating
