@@ -202,6 +202,18 @@ enum SelfTest {
                 await until { model.toast?.text == "「受信トレイ」の 1 通を既読にしました" }
                 model.toast?.action()
                 await until { model.countText(box) == "（1）" && rows["meeting"]?[1] == true }
+                // スター付きの一覧でスターを外すと、読み直さなくても、すぐ消える。付け直すと戻る。
+                model.open(.system("STARRED"))
+                await until { !model.loading && !model.visibleThreads.isEmpty }
+                let starred = model.visibleThreads[0].id
+                model.select(starred)
+                await until { model.selected?.id == starred }
+                model.toggleStar([starred])
+                precondition(!model.visibleThreads.contains { $0.id == starred } && model.selectedID == starred, "スターを外しても、一覧に残っている")
+                model.toggleStar([starred])
+                precondition(model.visibleThreads.contains { $0.id == starred }, "スターを付け直しても、一覧に戻らない")
+                model.open(box)
+                await until { model.visibleThreads.contains { $0.threadID == "meeting" } }
                 // 左の欄：開いている項目を隠すと受信トレイに戻る。順番も変わり、覚える。
                 let all = AppModel.mainKeys
                 model.open(.system("SENT"))

@@ -798,6 +798,12 @@ final class AppModel: ObservableObject {
 
     func change(_ keys: [ThreadKey], add: Set<String> = [], remove: Set<String> = []) {
         for key in keys { apply(key, add: add, remove: remove) }
+        // スターやラベルを外して、今の一覧に当てはまらなくなった行は、すぐ消す。開いているメールは、読み続けられるように閉じない。
+        if !add.union(remove).subtracting(["UNREAD"]).isEmpty {
+            Set(keys.map(\.account)).forEach(publish)
+            if searched.isEmpty { picked.subtract(keys.filter { key in thread(key).map { !scope.holds($0) } ?? true }) }
+            if picked.count < 2 { picked = [] }
+        }
         // 未読に戻したら、Gmail と同じように一覧へ戻る。
         if add.contains("UNREAD"), let open = selectedID, keys.contains(open) { unselect() }
         Task {
