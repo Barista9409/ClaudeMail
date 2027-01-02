@@ -39,9 +39,9 @@ jobs:
         with:
           name: ClaudeMail
           path: app/dist/ClaudeMail.dmg
-      # VERSION を上げたときだけ、アプリの中の「更新」が見に行く場所に置く。
+      # 手で実行（Run workflow）し、VERSION を上げてあるときだけ、アプリの中の「更新」が見に行く場所に置く。
       - name: 新しい版を置く
-        if: github.ref_name == github.event.repository.default_branch
+        if: github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

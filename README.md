@@ -4,7 +4,7 @@
 
 Gmail と Google カレンダーを扱う macOS のアプリ。読んでいるメールを Claude Desktop に渡し、返信の下書きを返信欄に入れてもらう。
 
-**今は試作（0.6.6）**。仕様は [docs/SPEC.md](docs/SPEC.md)。[プライバシーポリシー](docs/privacy.md)・[利用規約](docs/terms.md)
+**今は試作（0.6.7）**。仕様は [docs/SPEC.md](docs/SPEC.md)。[プライバシーポリシー](docs/privacy.md)・[利用規約](docs/terms.md)
 
 ## できること
 - Gmail：複数アカウント、受信トレイのグループ分け（要返信・要確認・お知らせ・配信）、全フォルダーとラベル、検索、返信・全員に返信・転送・新規、添付、下書きの保存、送信の取り消し（5 秒）、宛先の候補、署名、書式（太字・色・リンク・画像）、新着の通知、添付をその場で見る、会議の招待への返事、印刷、配信停止、自動の振り分け、不在のときの自動返信、アーカイブ、ゴミ箱、迷惑メール、スター、ラベル（作る・名前を変える）、ドラッグでの移動、まとめて選ぶ、1 文字のキー操作（「ヘルプ」に一覧）、別のウインドウで開く
@@ -31,7 +31,7 @@ Gmail と Google カレンダーを扱う macOS のアプリ。読んでいる�
 
 `app/`・`extension/`・`scripts/`・`test/` を push すると、GitHub Actions がテストと組み立てをして、画面の画像も残す。
 
-新しい版を出すときは、`VERSION` を上げ、`CHANGELOG.md` に同じ番号の見出しと内容を書いて push する。テストが通ると、Actions が Releases に置く。
+新しい版を出すときは、`VERSION` を上げ、`CHANGELOG.md` に同じ番号の見出しと内容を書いて push する。push では試験だけを行い、公開はしない。試験に合格した `app/dist` の zip と dmg を、Releases の画面で手で公開する。Actions の「Mac アプリ」を手で実行したときだけ、試験の後に Actions が公開する。
 
 ## 自分の Mac で試験する
 試験は GitHub の Mac で自動で行う。自分の Mac（Apple シリコン、macOS 15 以降）でも同じ試験ができ、順番待ちがない。
@@ -42,4 +42,4 @@ Gmail と Google カレンダーを扱う macOS のアプリ。読んでいる�
    ```
 2. 2 回目からの試験：`~/Claude/ClaudeMail/scripts/test-mac.sh`。途中の 1〜2 分はマウスが自動で動く
 
-普段使っている ClaudeMail の設定やメールには触らない（見本の偽 Google につなぐ）。公開は、これまでどおり GitHub が試験をしてから行う。
+普段使っている ClaudeMail の設定やメールには触らない（見本の偽 Google につなぐ）。公開は手で行う。

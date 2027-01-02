@@ -47,6 +47,7 @@ struct RootView: View {
         .ignoresSafeArea()
         .preferredColorScheme(.light)
         .sheet(isPresented: Binding(get: { model.sweepOpen }, set: { if !$0 { model.endSweep() } })) { DraftSweep() }
+        .sheet(isPresented: $model.sideEditing) { SideEditor() }
         .onAppear { model.opener = openWindow }
     }
 
@@ -165,15 +166,20 @@ private struct Sidebar: View {
     }
 
     @ViewBuilder private var mail: some View {
-        ForEach(Folder.main, id: \.self) { f in folder(f) { Image(systemName: Self.icon(f)) } }
-        Button { showCategories.toggle() } label: {
-            row(false, "カテゴリ", "") { Image(systemName: showCategories ? "chevron.down" : "chevron.right") }
+        ForEach(model.side.shown(AppModel.mainKeys), id: \.self) { key in
+            if let f = Folder.main.first(where: { $0.sideKey == key }) {
+                folder(f, in: AppModel.mainKeys) { Image(systemName: Self.icon(f)) }
+            } else {
+                Button { showCategories.toggle() } label: {
+                    row(false, "カテゴリ", "") { Image(systemName: showCategories ? "chevron.down" : "chevron.right") }
+                }
+                .buttonStyle(.plain).contextMenu { SideMenu(key: key, all: AppModel.mainKeys) }
+                if showCategories { ForEach(Folder.categories, id: \.self) { f in folder(f) { Image(systemName: "tag") }.padding(.leading, 12) } }
+            }
         }
-        .buttonStyle(.plain)
-        if showCategories { ForEach(Folder.categories, id: \.self) { f in folder(f) { Image(systemName: "tag") }.padding(.leading, 12) } }
 
         let owners = model.accounts.filter { model.filter == nil || $0.email == model.filter }
-        let labels = owners.flatMap { a in (model.labels[a.email] ?? []).filter(\.isUser).map { l in LabelItem(folder: .label(account: a.email, id: l.id, name: l.name), account: a) } }
+        let labels = model.labelFolders, keys = labels.map(\.folder.sideKey)
         if !owners.isEmpty {
             HStack {
                 heading("ラベル")
@@ -186,18 +192,25 @@ private struct Sidebar: View {
                 }
                 .padding(.top, 8)
             }
-            ForEach(labels) { l in
-                folder(l.folder) { Image(systemName: "tag.fill").foregroundStyle(Theme.account(l.account)) }
+            ForEach(model.side.shown(keys), id: \.self) { key in
+                if let l = labels.first(where: { $0.folder.sideKey == key }) {
+                    folder(l.folder, in: keys) { Image(systemName: "tag.fill").foregroundStyle(Theme.account(l.account)) }
+                }
             }
+            Button { model.sideEditing = true } label: {
+                row(false, "表示する項目と順番…", "") { Image(systemName: "slider.horizontal.3") }.foregroundStyle(Theme.sub)
+            }
+            .buttonStyle(.plain).padding(.top, 8)
         }
     }
 
-    private func folder(_ f: Folder, @ViewBuilder icon: @escaping () -> some View) -> some View {
+    private func folder(_ f: Folder, in all: [String] = [], @ViewBuilder icon: @escaping () -> some View) -> some View {
         Button { model.open(f) } label: { row(model.folder == f, f.name, model.countText(f), icon: icon) }.buttonStyle(.plain)
             .accessibilityAddTraits(model.folder == f ? .isSelected : [])
             .contextMenu {
                 if f != .system("DRAFT") { Button("すべて既読にする…") { model.askReadAll(f) }.disabled(!model.canReadAll(f)) }
                 if case .label(let account, let id, let name) = f { Button("名前を変える…") { model.renameLabel(id, name, account) } }
+                if !all.isEmpty { Divider(); SideMenu(key: f.sideKey, all: all) }
             }
             .modifier(MailDrop(place: Place(f)))
             .testSpot("folder:\(f.name)")
@@ -263,12 +276,6 @@ private struct UpdateBanner: View {
             } message: { Text(updater.problem ?? "") }
         }
     }
-}
-
-private struct LabelItem: Identifiable {
-    var id: Folder { folder }
-    var folder: Folder
-    var account: Account
 }
 
 private struct ThreadList: View {

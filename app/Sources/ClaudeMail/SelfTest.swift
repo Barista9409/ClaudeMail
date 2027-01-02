@@ -157,6 +157,25 @@ enum SelfTest {
             await until { model.toast?.text == "「受信トレイ」の 1 通を既読にしました" }
             model.toast?.action()
             await until { model.countText(box) == "（1）" && rows["meeting"]?[1] == true }
+            // 左の欄：開いている項目を隠すと受信トレイに戻る。順番も変わり、覚える。
+            let all = AppModel.mainKeys
+            model.open(.system("SENT"))
+            model.hideSide("SENT", true)
+            await until { model.folder == box }
+            model.hideSide(Folder.all.sideKey, true)
+            model.stepSide("TRASH", -1, in: all)
+            let shown = model.side.shown(all)
+            precondition(!shown.contains("SENT") && !shown.contains(Folder.all.sideKey) && shown.count == all.count - 2, "隠した項目が残っている")
+            precondition(UserDefaults.standard.data(forKey: "side").flatMap { try? JSONDecoder().decode(SideOrder.self, from: $0) } == model.side, "並びを覚えていない")
+            await pause(1)
+            shoot("side")
+            model.sideEditing = true
+            await until { main?.attachedSheet != nil }
+            await pause(1)
+            shoot("side-editor", window: main?.attachedSheet)
+            model.sideEditing = false
+            await until { main?.attachedSheet == nil }
+            model.side = SideOrder()
             model.select(wallpaper)
             await until { model.selected?.id == wallpaper }
 

@@ -125,6 +125,11 @@ final class AppModel: ObservableObject {
     /// 一度決めたグループ。画面を描くたびに決め直さない。
     var known: [ThreadKey: (version: String, group: MailGroup)] = [:]
     @Published var grouped = UserDefaults.standard.object(forKey: "grouped") as? Bool ?? true { didSet { UserDefaults.standard.set(grouped, forKey: "grouped") } }
+    /// 左の欄の並びと、隠した項目。
+    @Published var side = (UserDefaults.standard.data(forKey: "side").flatMap { try? JSONDecoder().decode(SideOrder.self, from: $0) }) ?? SideOrder() {
+        didSet { UserDefaults.standard.set(try? JSONEncoder().encode(side), forKey: "side") }
+    }
+    @Published var sideEditing = false
     @Published var order = ThreadOrder(rawValue: UserDefaults.standard.string(forKey: "order") ?? "") ?? .newest { didSet { UserDefaults.standard.set(order.rawValue, forKey: "order") } }
     @Published var folded = Set((UserDefaults.standard.stringArray(forKey: "folded") ?? ["broadcast"]).compactMap(MailGroup.init)) {
         didSet { UserDefaults.standard.set(folded.map(\.rawValue), forKey: "folded") }
