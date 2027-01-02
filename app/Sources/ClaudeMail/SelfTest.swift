@@ -115,7 +115,8 @@ enum SelfTest {
                 await until { rows["wallpaper"]?[0] == true && rows["trip"]?[0] == true && rows["news"]?[0] == false }
                 await pause(1)
                 shoot("bulk")
-                model.move(model.targets, to: .archive)
+                // 行の上に出る小さなボタンを押しても、選んだ全部が動く。
+                await drag("bulk", from: "row:trip", to: "row:trip", press: CGSize(width: 58, height: 22))
                 await until { model.lastUndo != nil && !model.visibleThreads.contains { $0.id == trip || $0.id == wallpaper } }
                 model.open(.archive)
                 await until { model.visibleThreads.count == 4 }
@@ -526,7 +527,7 @@ enum SelfTest {
         }
     }
 
-    private static func drag(_ name: String, from: String, to: String, down hours: CGFloat = 0, start: CGFloat = 0, scroll: Bool = false) async {
+    private static func drag(_ name: String, from: String, to: String, down hours: CGFloat = 0, start: CGFloat = 0, scroll: Bool = false, press: CGSize? = nil) async {
         NSApp.activate(ignoringOtherApps: true)
         await until { spots[from] != nil && spots[to] != nil }
         await pause(0.5)
@@ -542,7 +543,9 @@ enum SelfTest {
         FileHandle.standardError.write(Data("ドラッグ \(name)：画面の幅 \(Int(screen.frame.width))、窓の左端 \(Int(origin)) → \(Int(window.frame.minX))、つかむ所 \(Int(a.midX))\n".utf8))
         let content = window.contentRect(forFrameRect: window.frame)
         let (x, y) = (content.minX, screen.frame.height - content.maxY)
-        let line = "\(x + a.midX) \(y + a.midY + start * a.height) \(x + b.midX) \(y + b.midY + hours * a.height)" + (scroll ? " scroll" : "")
+        var line = "\(x + a.midX) \(y + a.midY + start * a.height) \(x + b.midX) \(y + b.midY + hours * a.height)" + (scroll ? " scroll" : "")
+        // 行に乗せてから、右下からの距離の所を 1 回押す。
+        if let press { line = "\(x + a.midX) \(y + a.midY) \(x + a.maxX - press.width) \(y + a.maxY - press.height) press" }
         try? Data(line.utf8).write(to: folder.appendingPathComponent("drag-\(name)"), options: .atomic)
     }
 

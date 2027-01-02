@@ -511,9 +511,11 @@ private struct ThreadRow: View {
 
     /// 開かずに片づけるためのボタン。
     private func quick(_ thread: MailThread) -> some View {
-        HStack(spacing: 0) {
-            if thread.labels.contains("INBOX") { IconButton(title: "アーカイブ", icon: "archivebox") { model.move([thread.id], to: .archive) } }
-            if !thread.labels.contains("TRASH") { IconButton(title: "ゴミ箱に入れる", icon: "trash") { model.move([thread.id], to: .trash) } }
+        // まとめて選んだ行の上なら、選んだ全部が相手。
+        let keys = model.targets(from: thread.id), many = keys.count > 1 ? "選んだ \(keys.count) 件を" : ""
+        return HStack(spacing: 0) {
+            if keys.contains(where: { model.thread($0)?.labels.contains("INBOX") == true }) { IconButton(title: many + "アーカイブ", icon: "archivebox") { model.move(keys, to: .archive) } }
+            if !thread.labels.contains("TRASH") { IconButton(title: many + "ゴミ箱に入れる", icon: "trash") { model.move(keys, to: .trash) } }
         }
         .background(Color.white, in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.border))
