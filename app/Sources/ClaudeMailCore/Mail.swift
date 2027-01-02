@@ -46,6 +46,15 @@ public struct MailMessage: Identifiable, Equatable, Codable {
     public var isDraft: Bool { labels.contains("DRAFT") }
 }
 
+extension [MailMessage] {
+    /// 1 行にまとめる、読み終えた前のメール。最新のメールとその後の下書き、`unread` は残す。途中の古い下書きはまとめる。3 通より少なければ、まとめない。
+    public func earlier(unread: Set<String>) -> [MailMessage] {
+        guard let latest = lastIndex(where: { !$0.isDraft }) else { return [] }
+        let read = self[..<latest].filter { !unread.contains($0.id) }
+        return read.count >= 3 ? read : []
+    }
+}
+
 public struct ThreadKey: Hashable, Codable, Sendable {
     public var account: String
     public var id: String

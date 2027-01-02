@@ -693,11 +693,7 @@ struct Reader: View {
     @State private var unfolded: ThreadKey?
 
     private func isOpen(_ m: MailMessage) -> Bool { opened.contains(m.id) != (model.fresh[thread.id]?.contains(m.id) == true) }
-    /// 上に続く、読み終えた前のメール。3 通以上あれば 1 行にまとめる。未読や下書きから先は、まとめない。
-    private var earlier: [MailMessage] {
-        let run = Array(messages.dropLast().prefix { !$0.isDraft && model.fresh[thread.id]?.contains($0.id) != true })
-        return run.count >= 3 ? run : []
-    }
+    private var earlier: [MailMessage] { messages.earlier(unread: model.fresh[thread.id] ?? []) }
 
     private var composing: Bool { model.composing.contains(thread.id) && model.outgoing[thread.id] != nil }
     private var messages: [MailMessage] { model.outgoing[thread.id] == nil ? thread.messages : thread.messages.filter { !$0.isDraft } }
@@ -733,7 +729,7 @@ struct Reader: View {
                 Text(thread.subject).font(.system(size: 22, weight: .bold)).textSelection(.enabled)
                 let earlier = earlier, folded = unfolded != thread.id
                 if !earlier.isEmpty { fold(earlier, folded) }
-                ForEach(folded ? Array(messages.dropFirst(earlier.count)) : messages) { m in
+                ForEach(folded ? messages.filter { m in !earlier.contains { $0.id == m.id } } : messages) { m in
                     let last = m.id == messages.last?.id
                     MessageCard(thread: thread, message: m, open: last || isOpen(m)) {
                         if opened.remove(m.id) == nil { opened.insert(m.id) }
@@ -748,11 +744,12 @@ struct Reader: View {
     }
 
     private func fold(_ earlier: [MailMessage], _ folded: Bool) -> some View {
-        let names = earlier.reduce(into: [String]()) { if !$0.contains($1.from.display) { $0.append($1.from.display) } }
+        let drafts = earlier.filter(\.isDraft).count
+        let names = earlier.filter { !$0.isDraft }.reduce(into: [String]()) { if !$0.contains($1.from.display) { $0.append($1.from.display) } }
         return Button { unfolded = folded ? thread.id : nil } label: {
             HStack(spacing: 8) {
                 Image(systemName: folded ? "chevron.right" : "chevron.down").font(.system(size: 12)).frame(width: 14)
-                Text("前のメール \(earlier.count) 通").font(.system(size: 13, weight: .semibold)).fixedSize()
+                Text("前のメール \(earlier.count) 通" + (drafts > 0 ? "（下書き \(drafts) 通）" : "")).font(.system(size: 13, weight: .semibold)).fixedSize()
                 Text(names.prefix(3).joined(separator: "、") + (names.count > 3 ? " ほか" : "")).font(.system(size: 12)).foregroundStyle(Theme.sub).lineLimit(1)
                 Spacer(minLength: 4)
             }
