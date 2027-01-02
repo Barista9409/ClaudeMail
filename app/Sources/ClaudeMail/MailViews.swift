@@ -135,6 +135,7 @@ private struct Sidebar: View {
                 Text("カレンダー").tag(AppModel.Screen.calendar)
             }
             .pickerStyle(.segmented).labelsHidden()
+            if model.screen == .mail, model.accounts.count > 1 { AccountSwitch() }
             Button { model.screen == .mail ? model.composeNew() : calendar.new() } label: {
                 ActionLabel(title: model.screen == .mail ? "メールを書く" : "予定を追加", icon: model.screen == .mail ? "square.and.pencil" : "plus")
             }
@@ -306,7 +307,7 @@ private struct ThreadList: View {
             .padding(.horizontal, 10).frame(height: 34)
             .background(Theme.side, in: RoundedRectangle(cornerRadius: 8))
             .padding(EdgeInsets(top: 0, leading: 14, bottom: 8, trailing: 14))
-            if model.accounts.count > 1 { chips }
+            if model.accounts.count > 1, !model.sidebar { AccountSwitch().padding(EdgeInsets(top: 0, leading: 14, bottom: 8, trailing: 14)) }
             ForEach(model.shownAccounts.filter { model.errors[$0.email] != nil }) { a in
                 HStack(spacing: 8) {
                     Text("\(a.label)：\(model.errors[a.email]?.message ?? "")").font(.system(size: 12)).frame(maxWidth: .infinity, alignment: .leading)
@@ -348,31 +349,61 @@ private struct ThreadList: View {
     private func row(_ t: MailThread) -> some View {
         ThreadRow(thread: t, selected: model.newKey == nil && (model.selectedID == t.id && model.picked.isEmpty || model.picked.contains(t.id)))
     }
+}
 
-    /// どのアカウントのメールを並べるか。
-    private var chips: some View {
-        ScrollView(.horizontal) {
-            HStack(spacing: 6) {
-                chip("すべて", nil)
-                ForEach(model.accounts) { chip($0.label, $0) }
+/// 見るアカウントの切り替え。左の欄に置き、左の欄を隠している間だけ、一覧の上に出す。
+private struct AccountSwitch: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        Wrap(gap: 6) {
+            chip("すべて", nil)
+            ForEach(model.accounts) { a in
+                chip(a.label, a).contextMenu { Button("表示名を変える…") { model.askName(a) } }
             }
-            .padding(.horizontal, 14)
         }
-        .scrollIndicators(.never).padding(.bottom, 8)
     }
+
     private func chip(_ title: String, _ a: Account?) -> some View {
         let on = model.filter == a?.email
         return Button { model.show(account: a?.email) } label: {
             HStack(spacing: 6) {
                 if let a { AccountDot(account: a, size: 8) }
-                Text(title).font(.system(size: 12, weight: on ? .semibold : .regular)).lineLimit(1).frame(maxWidth: 130).fixedSize()
+                Text(title).font(.system(size: 12, weight: on ? .semibold : .regular)).lineLimit(1)
             }
-            .padding(.horizontal, 10).frame(height: 26)
+            .padding(.horizontal, 9).frame(height: 26)
             .background(on ? Theme.selected : Color.white, in: RoundedRectangle(cornerRadius: 7))
-            .overlay(RoundedRectangle(cornerRadius: 7).stroke(on ? Color.clear : Theme.line))
+            .overlay(RoundedRectangle(cornerRadius: 7).stroke(on ? Theme.accent : Theme.line))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain).help(a?.email ?? "すべてのアカウント").accessibilityAddTraits(on ? .isSelected : [])
+        .buttonStyle(.plain).help(a.map { "\($0.email)（右クリックで表示名を変えられます）" } ?? "すべてのアカウント").accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
+/// 横に並べ、入りきらなければ次の行へ送る。
+private struct Wrap: Layout {
+    var gap: CGFloat
+
+    private func places(_ width: CGFloat, _ views: Subviews) -> (frames: [CGRect], height: CGFloat) {
+        var frames: [CGRect] = [], x: CGFloat = 0, y: CGFloat = 0, line: CGFloat = 0
+        for view in views {
+            let size = view.sizeThatFits(.unspecified), w = min(size.width, width)
+            if x > 0, x + w > width { (x, y, line) = (0, y + line + gap, 0) }
+            frames.append(CGRect(x: x, y: y, width: w, height: size.height))
+            x += w + gap
+            line = max(line, size.height)
+        }
+        return (frames, y + line)
+    }
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? 10_000
+        let all = places(width, subviews)
+        return CGSize(width: proposal.width ?? all.frames.map(\.maxX).max() ?? 0, height: all.height)
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (view, f) in zip(subviews, places(bounds.width, subviews).frames) {
+            view.place(at: CGPoint(x: bounds.minX + f.minX, y: bounds.minY + f.minY), proposal: ProposedViewSize(f.size))
+        }
     }
 }
 

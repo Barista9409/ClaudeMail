@@ -358,6 +358,11 @@ final class AppModel: ObservableObject {
     }
     func cancelSignIn() { listener?.cancel() }
 
+    func askName(_ a: Account) {
+        let old = a.label == a.email ? "" : a.label
+        if let new = Ask.text("表示名", "\(a.email) を、左の欄などでどう出すかを決めます。空にすると、アドレスに戻ります。", value: old, button: "保存", mayBeEmpty: true) { rename(a.email, to: new) }
+    }
+
     func rename(_ email: String, to label: String) {
         let label = label.trimmingCharacters(in: .whitespaces)
         do {

@@ -91,11 +91,14 @@ private struct AccountRow: View {
         HStack(spacing: 12) {
             AccountDot(account: account, size: 14)
             VStack(alignment: .leading, spacing: 3) {
-                TextField("呼び名", text: $label).textFieldStyle(.roundedBorder).frame(width: 220).onSubmit { model.rename(account.email, to: label) }
+                HStack(spacing: 8) {
+                    Text("表示名").font(.system(size: 12)).foregroundStyle(Theme.sub)
+                    TextField("表示名", text: $label, prompt: Text("例：個人、仕事")).textFieldStyle(.roundedBorder).frame(width: 190).onSubmit { model.rename(account.email, to: label) }
+                }
                 Text(model.errors[account.email]?.message ?? account.email).font(.system(size: 12)).foregroundStyle(Theme.sub)
             }
             Spacer()
-            if label != account.label { Button("呼び名を保存") { model.rename(account.email, to: label) }.buttonStyle(ActionStyle()) }
+            if label != account.label { Button("保存") { model.rename(account.email, to: label) }.buttonStyle(ActionStyle()) }
             if model.errors[account.email]?.kind == .signInAgain { Button("ログインし直す") { model.addAccount(hint: account.email) }.buttonStyle(ActionStyle(primary: true)) }
             Button("外す", action: remove).buttonStyle(ActionStyle())
         }
