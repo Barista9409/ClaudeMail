@@ -1,6 +1,8 @@
 name: Mac アプリ
 on:
   push:
+    # 公開で付くタグでは動かさない（同じ試験がもう一度始まり、先の試験を取り消してしまう）。
+    branches: ["**"]
     paths: ["app/**", "extension/**", "scripts/**", "test/**", "VERSION", ".github/workflows/mac.yml"]
   workflow_dispatch:
 permissions:

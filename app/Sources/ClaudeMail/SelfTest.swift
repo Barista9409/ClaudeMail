@@ -134,7 +134,8 @@ enum SelfTest {
                 model.click(wallpaper, [])
                 await until { model.selected?.id == wallpaper }
                 model.click(trip, .shift)
-                await until { found.allSatisfy { rows[$0.id]?[0] == range.contains($0) } }
+                // 画面の外の行は、まだ描かれていないことがある。
+                await until { found.allSatisfy { (rows[$0.id]?[0] ?? false) == range.contains($0) } }
                 precondition(model.targets == range && !range.contains(insurance), "選んだ行と、動かす相手が違う")
                 await pause(1)
                 shoot("search-range")
@@ -142,7 +143,7 @@ enum SelfTest {
                 precondition(before.isDisjoint(with: [wallpaper, trip]))
                 // 受信トレイへ移す。選んだものだけが動き、選択は外れる。
                 model.move(model.targets, to: .inbox)
-                await until { model.picked.isEmpty && found.allSatisfy { rows[$0.id]?[0] == false } }
+                await until { model.picked.isEmpty && found.allSatisfy { rows[$0.id]?[0] != true } }
                 precondition(Set(found.filter { model.thread($0)!.labels.contains("INBOX") }) == before.union(range), "選んでいないメールまで動いた")
                 model.open(.system("INBOX"))
                 precondition(!model.allThreads.isEmpty, "前に見た一覧が、すぐ出ていない")
