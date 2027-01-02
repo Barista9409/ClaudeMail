@@ -63,32 +63,42 @@ extension AppModel {
     }
 }
 
-/// 一覧のいちばん下。見えたら続きを読み込む。
+/// 一覧の下端に近づいたら、続きを読み込む。
+struct LoadsMore: ViewModifier {
+    @EnvironmentObject var model: AppModel
+    /// 下端の近くにいたまま続けて読んだ回数。たたんだグループにばかり入るときに、際限なく読まないようにする。
+    @Binding var rounds: Int
+    @State private var near = false
+    static let most = 5
+
+    func body(content: Content) -> some View {
+        content
+            .onScrollGeometryChange(for: Bool.self) { $0.contentSize.height - $0.visibleRect.maxY < 500 } action: { _, on in
+                near = on
+                if on { next() } else { rounds = 0 }
+            }
+            .onChange(of: model.loading) { next() }
+            .onChange(of: "\(model.folder)/\(model.searched)/\(model.filter ?? "")") { rounds = 0 }
+    }
+
+    private func next() {
+        guard near, !model.loading, model.hasMore, !model.moreFailed, rounds < Self.most else { return }
+        rounds += 1
+        model.loadMore()
+    }
+}
+
+/// 一覧のいちばん下。読み込み中の印か、自動で読むのをやめたときのボタン。
 struct MoreRow: View {
     @EnvironmentObject var model: AppModel
-    @State private var visible = false
-    /// 下まで見えたまま続けて読んだ回数。たたんだグループにばかり入るときに、際限なく読まないようにする。
-    @State private var rounds = 0
-    private static let most = 5
+    @Binding var rounds: Int
 
     var body: some View {
         Group {
-            if !model.loading, model.moreFailed || rounds >= Self.most {
+            if !model.loading, model.moreFailed || rounds >= LoadsMore.most {
                 Button("さらに古いメールを読み込む") { rounds = 0; model.loadMore() }.buttonStyle(ActionStyle(small: true))
             } else { ProgressView().controlSize(.small) }
         }
         .frame(maxWidth: .infinity, minHeight: 48)
-        .onScrollVisibilityChange(threshold: 0.01) { on in
-            visible = on
-            if on { next() } else { rounds = 0 }
-        }
-        .onDisappear { visible = false; rounds = 0 }
-        .onChange(of: model.loading) { next() }
-    }
-
-    private func next() {
-        guard visible, !model.loading, model.hasMore, !model.moreFailed, rounds < Self.most else { return }
-        rounds += 1
-        model.loadMore()
     }
 }

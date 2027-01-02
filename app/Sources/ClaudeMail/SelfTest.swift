@@ -145,7 +145,7 @@ enum SelfTest {
                 if let last = model.visibleThreads.last { model.select(last.id) }
                 await pause(0.5)
             }
-            precondition(!model.hasMore && model.visibleThreads.count >= 61, "続きが読み込まれない：\(model.visibleThreads.count) 件")
+            await until { !model.hasMore && model.visibleThreads.count >= 61 }
             // 受信トレイをすべて既読にして、元に戻す。左の未読の数も合う。
             let box = Folder.system("INBOX")
             model.open(box)
@@ -154,7 +154,7 @@ enum SelfTest {
             shoot("unread")
             model.readAll(box)
             await until { model.clearing == nil && model.countText(box) == "" && rows["meeting"]?[1] == false }
-            precondition(model.toast?.text == "「受信トレイ」の 1 通を既読にしました")
+            await until { model.toast?.text == "「受信トレイ」の 1 通を既読にしました" }
             model.toast?.action()
             await until { model.countText(box) == "（1）" && rows["meeting"]?[1] == true }
             model.select(wallpaper)

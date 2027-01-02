@@ -275,6 +275,7 @@ private struct ThreadList: View {
     @EnvironmentObject var model: AppModel
     /// ドラッグしてきたメールが載っているグループ。
     @State private var over: MailGroup?
+    @State private var rounds = 0
     @FocusState private var searching: Bool
 
     var body: some View {
@@ -350,7 +351,7 @@ private struct ThreadList: View {
                                 }
                             }
                         } else { ForEach(threads) { row($0) } }
-                        if model.hasMore { MoreRow().id("more:\(model.folder)/\(model.searched)/\(model.filter ?? "")") }
+                        if model.hasMore { MoreRow(rounds: $rounds) }
                     }
                     if threads.isEmpty, model.loading {
                         Text("読み込んでいます…").font(.system(size: 13)).foregroundStyle(Theme.sub).padding(24)
@@ -358,6 +359,7 @@ private struct ThreadList: View {
                         Text(model.searched.isEmpty ? "メールはありません" : "見つかりませんでした").font(.system(size: 13)).foregroundStyle(Theme.sub).padding(24)
                     }
                 }
+                .modifier(LoadsMore(rounds: $rounds))
                 .onChange(of: model.selectedID) { if let id = model.selectedID { scroll.scrollTo(id) } }
             }
         }
