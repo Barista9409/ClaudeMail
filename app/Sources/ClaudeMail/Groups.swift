@@ -18,7 +18,7 @@ extension AppModel {
 
     var sections: [(group: MailGroup, threads: [MailThread])] {
         let all = Dictionary(grouping: allThreads, by: group)
-        return MailGroup.allCases.map { ($0, all[$0] ?? []) }
+        return groups.order.map { ($0, all[$0] ?? []) }
     }
 
     func loadGroups() {
@@ -52,6 +52,33 @@ extension AppModel {
         groups.read(thread, invite: open)
     }
 
+    // MARK: 設定
+
+    func setByTask(_ on: Bool) { groups.byTask = on; regroupAll() }
+    func saveStyle(_ style: TaskStyle) { groups.setStyle(style); regroupAll() }
+    func setRulesOn(_ on: Bool) { groups.rulesOn = on; regroupAll() }
+    /// `place` が nil なら消す。`tell` なら、知らせて、元に戻せるようにする。
+    func setRule(_ id: String, _ place: MailGroup?, tell: Bool = false) {
+        let old = groups.rule(id)
+        groups.setRule(id, place)
+        regroupAll()
+        guard tell else { return }
+        let undo = { [weak self] in
+            guard let self else { return }
+            self.lastUndo = nil
+            self.groups.setRule(id, old)
+            self.regroupAll()
+        }
+        lastUndo = undo
+        let who = id.hasPrefix("@") ? "\(id) の全員" : id
+        toast = Toast(text: place.map { "\(who)を「\($0.placeName)」に入れます" } ?? "\(who)の決まりを消しました", button: "元に戻す", action: undo)
+    }
+    /// 決め方が変わった。覚えた本文の結果がないものは、読み直して決める。
+    private func regroupAll() {
+        saveGroups()
+        readForGroups(stores.values.flatMap { $0.list(.system("INBOX"))?.threads ?? [] })
+    }
+
     /// グループの中の、いま一覧に出ているメールをまとめて片づける。
     func clear(_ group: MailGroup, to place: Place) {
         move(sections.first { $0.group == group }?.threads.map(\.id) ?? [], to: place)
@@ -67,10 +94,10 @@ extension AppModel {
         let undo = { [weak self] in
             guard let self else { return }
             self.lastUndo = nil
-            self.groups = before
+            self.groups.undo(threads, to: before)
             self.saveGroups()
         }
         lastUndo = undo
-        toast = Toast(text: "「\(group.name)」に移しました" + (learned ? "。この差出人は次からここに入ります" : ""), button: "元に戻す", action: undo)
+        toast = Toast(text: "「\(groups.name(group))」に移しました" + (learned ? "。この差出人は次からここに入ります" : ""), button: "元に戻す", action: undo)
     }
 }

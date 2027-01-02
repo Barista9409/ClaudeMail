@@ -439,6 +439,29 @@ final class GoogleTests: XCTestCase {
         do { _ = try await gmail.changes(since: "1"); XCTFail() } catch { XCTAssertEqual((error as? GoogleError)?.kind, .notFound) }
     }
 
+    /// 旗のラベルを作り、ほかの画面での変化から、外す旗を決める。
+    func testFlags() async throws {
+        let gmail = GmailAPI(session: try await signIn(), account: "hana@example.com")
+        let ids: [MailFlag: String] = [.todo: try await gmail.createLabel(MailFlag.todo.label), .waiting: try await gmail.createLabel(MailFlag.waiting.label)]
+        var start = try await gmail.version()
+        func lowered(_ id: String) async throws -> Set<String> {
+            let changes = try await gmail.changes(since: start)
+            start = changes.latest
+            let watch = FlagWatch(changes, account: "hana@example.com", ids: ids), thread = try await gmail.thread(id)
+            return watch.threads.contains(id) ? watch.lowered(thread) : []
+        }
+        try await gmail.modify("old", add: [ids[.waiting]!])
+        try await gmail.modify("wallpaper", add: [ids[.todo]!])
+        let none = try await lowered("old")
+        XCTAssertEqual(none, [])
+        try await gmail.modify("wallpaper", remove: ["INBOX"])
+        let gone = try await lowered("wallpaper")
+        XCTAssertEqual(gone, [ids[.todo]!])
+        _ = try await URLSession.shared.data(from: base.appendingPathComponent("debug/reply"))
+        let answered = try await lowered("old")
+        XCTAssertEqual(answered, [ids[.waiting]!])
+    }
+
     /// 通信なしで決まる、控えの細かい決まり。
     func testStoreRules() throws {
         func thread(_ id: String, _ day: Int, _ labels: [Set<String>], version: String = "1") -> MailThread {

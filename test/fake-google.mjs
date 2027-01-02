@@ -133,6 +133,14 @@ export function start(port = 0) {
         users[0].history.push({ id: t.historyId, messagesAdded: [{ message: { id: t.messages[0].id, threadId: t.id, labelIds: ["INBOX", "UNREAD"] } }] });
         return send(200, {});
       }
+      // 送信済みだけのやり取りに、相手から返事が届く。
+      if (url.pathname === "/debug/reply") {
+        const t = users[0].threads.find((x) => x.id === "old"), x = message({ from: "写真クラブ <club@example.org>", to: users[0].email, subject: "Re: 新年会の出欠", date: new Date(), labels: ["INBOX"], text: "承知しました。" });
+        t.messages.push(x);
+        t.historyId = String(++seq);
+        users[0].history.push({ id: t.historyId, messagesAdded: [{ message: { id: x.id, threadId: t.id, labelIds: x.labelIds } }] });
+        return send(200, {});
+      }
       // 最初の通行証（stale）はわざと断り、取り直せるかを試す。
       const n = req.headers.authorization?.match(/^Bearer access-(\d)$/)?.[1];
       if (n === undefined) return fail(401, "Invalid Credentials", "authError");

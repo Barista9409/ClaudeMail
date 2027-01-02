@@ -17,7 +17,7 @@ parts() {
       case ${f##*/} in
         Calendar*|Recurrence*|EventFiles*) echo calendar mail ;;
         Invite*|MailDates*|MailSettings*) echo mail ;;
-        SideOrder*|ThreadOrder*|MailGroup*|Filing*) echo list ;;
+        SideOrder*|ThreadOrder*|MailGroup*|MailFlag*|TaskStyle*|Filing*) echo list ;;
         LeftDrafts*|Draft.swift|Outgoing*|RichText*|Contacts*) echo write ;;
         Bridge*|Handoffs*|ClaudeRequest*) echo write extension ;;
         Release*) echo update ;;
@@ -26,7 +26,7 @@ parts() {
         *) echo "$ALL" ;;
       esac ;;
     app/Sources/ClaudeMail/Calendar*|app/Sources/ClaudeMail/EventViews*) echo calendar mail ;;
-    app/Sources/ClaudeMail/SideEditor*|app/Sources/ClaudeMail/ReadAll*|app/Sources/ClaudeMail/Groups*|app/Sources/ClaudeMail/HTMLView*|app/Sources/ClaudeMail/Windows*) echo list ;;
+    app/Sources/ClaudeMail/SideEditor*|app/Sources/ClaudeMail/ReadAll*|app/Sources/ClaudeMail/Group*|app/Sources/ClaudeMail/Flags*|app/Sources/ClaudeMail/HTMLView*|app/Sources/ClaudeMail/Windows*) echo list ;;
     app/Sources/ClaudeMail/MailExtras*|app/Sources/ClaudeMail/*Settings*|app/Sources/ClaudeMail/Printer*) echo mail ;;
     app/Sources/ClaudeMailHelper/*|app/Sources/ClaudeMail/Courier*|app/Sources/ClaudeMail/Composer*|app/Sources/ClaudeMail/Draft*) echo write ;;
     app/Sources/ClaudeMail/AppModel*|app/Sources/ClaudeMail/MailViews*|app/Sources/ClaudeMail/Keys*) echo list mail write ;;

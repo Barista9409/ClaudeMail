@@ -371,7 +371,7 @@ private struct ThreadList: View {
     }
     @ViewBuilder private var tools: some View {
         if model.folder == .system("INBOX"), model.searched.isEmpty {
-            IconButton(title: model.grouped ? "分けずに見る" : "要返信・要確認・お知らせ・配信に分ける", icon: model.grouped ? "list.bullet" : "rectangle.grid.1x2") { model.grouped.toggle() }
+            IconButton(title: model.grouped ? "分けずに見る" : model.groups.order.map(model.groups.name).joined(separator: "・") + "に分ける", icon: model.grouped ? "list.bullet" : "rectangle.grid.1x2") { model.grouped.toggle() }
         }
         Menu {
             Picker("並べ方", selection: $model.order) {
@@ -430,11 +430,11 @@ private struct GroupHeader: View {
     var over: Bool
 
     var body: some View {
-        let folded = model.folded.contains(group)
+        let folded = model.folded.contains(group), name = model.groups.name(group)
         Button { if folded { model.folded.remove(group) } else { model.folded.insert(group) } } label: {
             HStack(spacing: 8) {
                 Image(systemName: folded ? "chevron.right" : "chevron.down").font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.sub).frame(width: 10)
-                Text(group.name).font(.system(size: 13, weight: .bold)).foregroundStyle(group == .reply && count > 0 ? Theme.accent : Theme.ink)
+                Text(name).font(.system(size: 13, weight: .bold)).foregroundStyle([.attend, .submit, .reply].contains(group) && count > 0 ? Theme.accent : Theme.ink)
                 Text("\(count)").font(.system(size: 12)).foregroundStyle(Theme.sub)
                 Spacer()
             }
@@ -443,17 +443,17 @@ private struct GroupHeader: View {
             .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain).help(group.detail).accessibilityLabel("\(group.name)、\(count) 件").accessibilityValue(folded ? "たたんでいます" : "開いています")
+        .buttonStyle(.plain).help(group.detail).accessibilityLabel("\(name)、\(count) 件").accessibilityValue(folded ? "たたんでいます" : "開いています")
         .overlay(alignment: .trailing) {
             if group == .notice || group == .broadcast, count > 0 {
                 HStack(spacing: 0) {
-                    IconButton(title: "「\(group.name)」の \(count) 件をまとめてアーカイブ", icon: "archivebox") { model.clear(group, to: .archive) }
-                    IconButton(title: "「\(group.name)」の \(count) 件をまとめてゴミ箱に入れる", icon: "trash") { model.clear(group, to: .trash) }
+                    IconButton(title: "「\(name)」の \(count) 件をまとめてアーカイブ", icon: "archivebox") { model.clear(group, to: .archive) }
+                    IconButton(title: "「\(name)」の \(count) 件をまとめてゴミ箱に入れる", icon: "trash") { model.clear(group, to: .trash) }
                 }
                 .foregroundStyle(Theme.sub).padding(.trailing, 6)
             }
         }
-        .testSpot("group:\(group.name)")
+        .testSpot("group:\(name)")
     }
 }
 
@@ -487,6 +487,7 @@ private struct ThreadRow: View {
                     if thread.unread { Circle().fill(Theme.accent).frame(width: 7, height: 7).accessibilityLabel("未読") }
                     Text(thread.people(outgoing: model.folder.isOutgoing)).font(.system(size: 13, weight: thread.unread ? .bold : .regular))
                     Spacer(minLength: 4)
+                    FlagMarks(thread: thread)
                     if thread.starred { Image(systemName: "star.fill").font(.system(size: 11)).foregroundStyle(Color(hex: 0xB98900)).accessibilityLabel("スター付き") }
                     Text(Dates.short(thread.date)).font(.system(size: 12)).foregroundStyle(Theme.sub).fixedSize()
                 }
@@ -532,6 +533,7 @@ private struct ThreadRow: View {
         // まとめて選んだ行の上なら、選んだ全部が相手。
         let keys = model.targets(from: thread.id), many = keys.count > 1 ? "選んだ \(keys.count) 件を" : ""
         return HStack(spacing: 0) {
+            FlagButtons(keys: keys)
             if keys.contains(where: { model.thread($0)?.labels.contains("INBOX") == true }) { IconButton(title: many + "アーカイブ", icon: "archivebox") { model.move(keys, to: .archive) } }
             if !thread.labels.contains("TRASH") { IconButton(title: many + "ゴミ箱に入れる", icon: "trash") { model.move(keys, to: .trash) } }
         }
@@ -602,14 +604,20 @@ private struct ThreadMenu: View {
             if threads.contains(where: \.unread) { model.change(keys, remove: ["UNREAD"]) } else { model.change(keys, add: ["UNREAD"]) }
         }
         Button(threads.allSatisfy(\.starred) ? "スターを外す" : "スターを付ける") { model.toggleStar(keys) }
+        if model.groups.flagsOn, let account = keys.first?.account {
+            ForEach(MailFlag.allCases, id: \.self) { f in
+                Button("「\(model.flagName(f, account))」を\(threads.allSatisfy { model.flags($0).contains(f) } ? "外す" : "付ける")") { model.toggleFlag(f, keys) }
+            }
+        }
         Menu("移動") { MoveItems(keys: keys) }
         if model.grouping {
             Menu("グループを変える") {
-                ForEach(MailGroup.allCases, id: \.self) { g in
-                    Button(g.name) { model.regroup(keys, to: g) }.disabled(threads.allSatisfy { model.group($0) == g })
+                ForEach(model.groups.order, id: \.self) { g in
+                    Button(model.groups.name(g)) { model.regroup(keys, to: g) }.disabled(threads.allSatisfy { model.group($0) == g })
                 }
             }
         }
+        if model.groups.rulesOn, keys.count == 1, let sender = threads.first.flatMap(GroupBook.sender) { RuleMenu(sender: sender) }
         if accounts.count == 1, let account = accounts.first {
             Menu("ラベルを付ける・外す") {
                 ForEach((model.labels[account] ?? []).filter(\.isUser)) { l in
@@ -783,6 +791,7 @@ struct Reader: View {
             Menu { MoveItems(keys: keys) } label: { Label("移動", systemImage: "folder").labelStyle(.titleAndIcon).font(.system(size: 13)) }
                 .menuStyle(.borderlessButton).fixedSize().padding(.horizontal, 6).help("フォルダーやラベルに移す")
             IconButton(title: thread.starred ? "スターを外す（S）" : "スターを付ける（S）", icon: thread.starred ? "star.fill" : "star") { model.toggleStar(keys) }
+            FlagButtons(keys: keys)
             Menu { ThreadMenu(keys: keys) } label: { Image(systemName: "ellipsis").frame(width: 32, height: 32) }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("ほかの操作").accessibilityLabel("ほかの操作")
             Spacer(minLength: 8)

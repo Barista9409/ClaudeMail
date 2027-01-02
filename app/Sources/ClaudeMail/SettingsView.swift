@@ -7,6 +7,7 @@ struct SettingsView: View {
         TabView(selection: $model.settingsTab) {
             AccountSettings().tabItem { Label("アカウント", systemImage: "person.crop.circle") }.tag("accounts")
             MailPreferences().tabItem { Label("メール", systemImage: "envelope") }.tag("mail")
+            GroupSettings().tabItem { Label("分け方と旗", systemImage: "rectangle.grid.1x2") }.tag("groups")
             AutomaticSettings().tabItem { Label("自動", systemImage: "wand.and.stars") }.tag("automatic")
             ClaudeSettings().tabItem { Label("Claude", systemImage: "bubble.left") }.tag("claude")
         }

@@ -274,6 +274,7 @@ enum SelfTest {
                 model.sideEditing = false
                 await until { main?.attachedSheet == nil }
                 model.side = SideOrder()
+                await groupsAndFlags(model, wallpaper)
             }
             // どの区切りから始めても、この 2 通は読んである。
             for key in [news, wallpaper] {
@@ -405,7 +406,10 @@ enum SelfTest {
                 // 振り分けの設定は、許可を足してから開く。
                 model.addAccount(hint: "hana@example.com", settings: true)
                 await until { model.settingsAccounts.contains("hana@example.com") && !model.signingIn }
-                for name in ["accounts", "mail", "automatic", "claude"] {
+                model.setRule("@example.ac.jp", .check)
+                model.setByTask(true)
+                model.setRulesOn(true)
+                for name in ["accounts", "mail", "groups", "automatic", "claude"] {
                     model.settingsTab = name
                     if name == "automatic" { model.filterFrom = ThreadKey(account: "hana@example.com", id: "midori@example.net") }
                     let view = SettingsView()
@@ -417,6 +421,9 @@ enum SelfTest {
                     shoot("settings-\(name)", window: window)
                     window.close()
                 }
+                model.setRule("@example.ac.jp", nil)
+                model.setByTask(false)
+                model.setRulesOn(false)
 
                 model.select(wallpaper)
                 await until { model.selected?.id == wallpaper }
@@ -687,6 +694,110 @@ enum SelfTest {
     }
 
     /// ⌘A を押す。
+    /// 「すること」での分け方、差出人の決まり、旗（0.6.14）。終わったら、初めの設定に戻す。
+    private static func groupsAndFlags(_ model: AppModel, _ wallpaper: ThreadKey) async {
+        @MainActor func names(_ g: MailGroup) -> Set<String> { Set(model.sections.first { $0.group == g }?.threads.map(\.threadID) ?? []) }
+        precondition(!model.groups.byTask && !model.groups.rulesOn && !model.groups.flagsOn, "初めから入っている設定がある")
+        await until { names(.reply) == ["wallpaper", "meeting", "expense"] }
+        model.setByTask(true)
+        await until { names(.attend) == ["wallpaper", "meeting"] && names(.submit) == ["expense"] && names(.reply).isEmpty && names(.notice) == ["news", "trip"] && names(.broadcast) == ["sale"] }
+        await pause(1)
+        shoot("tasks")
+        // 引きずって直し、元に戻す。
+        await drag("task", from: "row:expense", to: "group:返事を書く")
+        await until { names(.reply) == ["expense"] && names(.submit).isEmpty }
+        precondition(model.groups.rules.isEmpty, "そのメールだけのはずが、差出人を覚えた")
+        model.toast?.action()
+        await until { names(.submit) == ["expense"] }
+        model.setByTask(false)
+        await until { names(.reply) == ["wallpaper", "meeting", "expense"] }
+        // @ から後ろの決まり。
+        model.setRulesOn(true)
+        model.setRule("@stationery.example", .check, tell: true)
+        await until { names(.broadcast).isEmpty && names(.reply).union(names(.check)).contains("sale") }
+        model.lastUndo?()
+        await until { names(.broadcast) == ["sale"] && model.groups.rules.isEmpty }
+        model.setRulesOn(false)
+
+        // 旗。ラベルはアカウントごとに作られる。
+        let (home, trip, old) = (wallpaper.account, ThreadKey(account: wallpaper.account, id: "trip"), ThreadKey(account: wallpaper.account, id: "old"))
+        let phone = try! model.gmail(home)
+        @MainActor func remote(_ key: ThreadKey) async -> Set<String> { (try? await phone.thread(key.id))?.labels ?? [] }
+        @MainActor func flags(_ key: ThreadKey) -> [MailFlag] { model.thread(key).map(model.flags) ?? [] }
+        /// Gmail 側の様子がそろうまで待つ。
+        @MainActor func settled(_ key: ThreadKey, has: Set<String> = [], lacks: Set<String> = [], line: Int = #line) async {
+            for _ in 0..<50 {
+                let now = await remote(key)
+                if now.isSuperset(of: has), now.isDisjoint(with: lacks) { return }
+                await pause(0.2)
+            }
+            await until({ false }, line: line)
+        }
+        model.setFlags(true)
+        await until { model.accounts.allSatisfy { a in model.flagIDs(a.email).count == 2 && MailFlag.allCases.allSatisfy { f in model.labels[a.email]?.filter { $0.name == f.label }.count == 1 } } }
+        let (todo, waiting) = (model.flagIDs(home)[.todo]!, model.flagIDs(home)[.waiting]!)
+        let star = model.thread(wallpaper)!.starred
+        model.toggleFlag(.todo, [wallpaper])
+        model.toggleFlag(.waiting, [wallpaper])
+        precondition(flags(wallpaper) == [.todo, .waiting])
+        await settled(wallpaper, has: [todo, waiting])
+        model.select(wallpaper)
+        await until { model.selected?.id == wallpaper }
+        await pause(1)
+        shoot("flags")
+        // 片づけると外れ、元に戻すと戻る。次の同期でも変わらない。
+        model.move([wallpaper], to: .archive)
+        precondition(flags(wallpaper).isEmpty)
+        await settled(wallpaper, lacks: [todo, waiting, "INBOX"])
+        model.lastUndo?()
+        precondition(flags(wallpaper) == [.todo, .waiting])
+        await settled(wallpaper, has: [todo, waiting, "INBOX"])
+        model.refresh(quiet: true)
+        await pause(2)
+        precondition(flags(wallpaper) == [.todo, .waiting] && names(.reply).contains("wallpaper"), "元に戻した旗が、同期で外れた")
+        await settled(wallpaper, has: [todo, waiting])
+        // スマホで片づけたものは、次の同期で外れる。スマホで付けたものは出る。
+        try! await phone.modify("wallpaper", remove: ["INBOX"])
+        try! await phone.modify("trip", add: [todo])
+        model.refresh(quiet: true)
+        await until { flags(wallpaper).isEmpty && flags(trip) == [.todo] }
+        await settled(wallpaper, lacks: [todo, waiting])
+        try! await phone.modify("wallpaper", add: ["INBOX"])
+        // 旗のラベルへ移しても、受信トレイに残る。
+        model.toggleFlag(.todo, [trip])
+        await settled(trip, lacks: [todo])
+        model.move([trip], to: .label(account: home, id: todo, name: MailFlag.todo.label))
+        precondition(flags(trip) == [.todo] && model.thread(trip)!.labels.contains("INBOX"))
+        await settled(trip, has: [todo, "INBOX"])
+        model.toggleFlag(.todo, [trip])
+        await settled(trip, lacks: [todo])
+        // ラベルの名前を変えても、同じ旗として使う。
+        let count = model.labels[home]!.count
+        try! await phone.renameLabel(waiting, to: "返事まち")
+        await model.reloadLabels(home, changed: [])
+        precondition(model.flagIDs(home)[.waiting] == waiting && model.labels[home]!.count == count && model.flagName(.waiting, home) == "返事まち", "名前を変えたら、別の旗になった")
+        // 送信済みだけのメールに付けた返事待ちは、同期しても残り、返事が届くと外れる。
+        model.open(.system("SENT"))
+        await until { !model.loading && model.thread(old) != nil }
+        try! await phone.modify("old", add: [waiting])
+        model.refresh(quiet: true)
+        await until { flags(old) == [.waiting] }
+        try! await phone.modify("old", add: ["STARRED"])
+        model.refresh(quiet: true)
+        await until { model.thread(old)?.starred == true }
+        precondition(flags(old) == [.waiting])
+        let google = ProcessInfo.processInfo.environment["CLAUDEMAIL_FAKE_GOOGLE"] ?? "0"
+        _ = try? await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(google)/debug/reply")!)
+        model.refresh(quiet: true)
+        await until { model.thread(old)?.messages.count == 2 && flags(old).isEmpty }
+        await settled(old, lacks: [waiting])
+        try! await phone.modify("old", remove: ["INBOX", "STARRED"])
+        model.setFlags(false)
+        model.open(.system("INBOX"))
+        await until { !model.loading && model.visibleThreads.contains { $0.id == wallpaper } && !model.visibleThreads.contains { $0.id == old } }
+        precondition(model.thread(wallpaper)!.starred == star, "旗でスターが変わった")
+    }
+
     private static func pressAll() {
         guard let window = main, let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, characters: "a", charactersIgnoringModifiers: "a", isARepeat: false, keyCode: 0) else { return }
         NSApp.postEvent(key, atStart: false)

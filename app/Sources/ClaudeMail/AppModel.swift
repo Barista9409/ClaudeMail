@@ -155,6 +155,8 @@ final class AppModel: ObservableObject {
         didSet { UserDefaults.standard.set(folded.map(\.rawValue), forKey: "folded") }
     }
     var reading: Set<ThreadKey> = []
+    /// 旗のラベルを用意している途中のアカウント（Flags.swift）。
+    var makingFlags: Set<String> = []
 
     // 相手・署名・新着（MailExtras.swift）
     var contacts = ContactBook()
@@ -684,6 +686,7 @@ final class AppModel: ObservableObject {
                 if let thread { stores[email]?.put(thread); new.append(thread) } else { stores[email]?.drop(id) }
             }
         }
+        try await lowerFlags(email, changes)
         stores[email]?.history = changes.latest
         moved.formUnion(names())
         settle(email, new, new.filter { !$0.labels.contains("SPAM") })
@@ -885,8 +888,9 @@ final class AppModel: ObservableObject {
         stores[email]?.labels = new
         if labels[email] != new { labels[email] = new }
         keep(email)
+        await readyFlags(email, new)
     }
-    private func apply(_ key: ThreadKey, add: Set<String>, remove: Set<String>) {
+    func apply(_ key: ThreadKey, add: Set<String>, remove: Set<String>) {
         full[key]?.setLabels(add: add, remove: remove)
         stores[key.account]?.setLabels(key.id, add: add, remove: remove)
         keep(key.account)
@@ -948,11 +952,20 @@ final class AppModel: ObservableObject {
             if mine.count < keys.count { notice = Notice(title: "移せないメールがあります", detail: "「\(name)」は \(label(account)) のラベルです。ほかのアカウントのメールは移せません。") }
             keys = mine
         }
+        // 旗のラベルへ移すのは、旗を付けることとみなす。受信トレイからは外さない。
+        if case .label(let account, let id, let name) = place, flagIDs(account).values.contains(id) {
+            guard !keys.isEmpty else { return }
+            change(keys, add: [id])
+            toast = Toast(text: "「\(name)」を付けました")
+            return
+        }
         let jobs = keys.compactMap { key -> (key: ThreadKey, change: LabelChange)? in
             guard let thread = thread(key) else { return nil }
             // ゴミ箱を見ているときは、一部だけがゴミ箱にあるやり取りも、ゴミ箱から出せるようにする。
             let labels = scope == .system("TRASH") ? thread.messages.reduce(into: Set()) { $0.formUnion($1.labels) } : thread.labels
-            let change = LabelChange(to: place, from: scope, labels: labels)
+            var change = LabelChange(to: place, from: scope, labels: labels)
+            // 受信トレイから片づけたら、旗も外す。元に戻すと、一緒に戻る。
+            if change.remove.contains("INBOX") { change.remove.formUnion(labels.intersection(flagIDs(key.account).values)) }
             return change.isEmpty ? nil : (key, change)
         }
         guard !jobs.isEmpty else { return }
