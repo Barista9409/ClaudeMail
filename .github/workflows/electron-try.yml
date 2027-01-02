@@ -1,0 +1,4 @@
+name: 一度きりの確認（Electron）
+on: { push: { branches: ["**"], paths: ["test/electron-try/**", ".github/workflows/electron-try.yml"] } }
+permissions: { contents: read }
+jobs: { try: { runs-on: macos-15, timeout-minutes: 15, steps: [ { uses: actions/checkout@v4 }, { uses: actions/setup-node@v4, with: { node-version: 22 } }, { run: "bash test/electron-try/run.sh" } ] } }

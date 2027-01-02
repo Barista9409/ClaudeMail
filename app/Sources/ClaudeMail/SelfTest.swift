@@ -23,6 +23,20 @@ enum SelfTest {
         ProcessInfo.processInfo.environment["CLAUDEMAIL_TEST_PARTS"].map { $0.split(separator: " ").contains(Substring(part)) } ?? true
     }
 
+    /// 身代わりの Claude（test/fake-claude.swift）を前に出し、指示を渡す。
+    static func openClaude(_ prompt: String?) {
+        if let prompt { asked.append(prompt); tellClaude(["do": "new", "text": prompt]) }
+        guard let app = ProcessInfo.processInfo.environment["CLAUDEMAIL_FAKE_CLAUDE"] else { return }
+        NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: app), configuration: NSWorkspace.OpenConfiguration())
+    }
+    private static func tellClaude(_ order: [String: String]) {
+        try? JSONEncoder().encode(order).write(to: folder!.appendingPathComponent("claude-open.json"), options: .atomic)
+    }
+    /// 身代わりの Claude で送られた文と、場所。
+    private static var heard: [[String: String]] {
+        (try? Data(contentsOf: folder!.appendingPathComponent("claude-sent.json"))).flatMap { try? JSONDecoder().decode([[String: String]].self, from: $0) } ?? []
+    }
+
     static func prepare(_ model: AppModel) {
         guard folder != nil else { return }
         let port = ProcessInfo.processInfo.environment["CLAUDEMAIL_FAKE_GOOGLE"] ?? "0"
@@ -404,7 +418,7 @@ enum SelfTest {
                 model.select(wallpaper)
                 await until { model.selected?.id == wallpaper }
                 _ = model.handOff(wallpaper, id: "TESTTEST")
-                // 拡張機能がまだ動いていなければ、「反映する」は選べない。動いたら選べる。
+                // 拡張機能がまだ動いていなければ、自動連携は選べない。動いたら選べる。
                 precondition(!model.canFill)
                 await pause(1)
                 shoot("fill-disabled")
@@ -416,10 +430,31 @@ enum SelfTest {
                 await pause(1)
                 shoot("fill-off")
                 model.fillsDraft = true
-                // 下書きが入った後に直しを頼むと、2 回目でも、指示の入った Claude が開く。
+                precondition(heard.isEmpty, "切ってあるのに送った")
+                // 自動連携：さっきのチャットが出ていなければ新しいチャットで、出ていれば続きで、Enter まで押す。
+                let board = NSPasteboard.general
+                board.clearContents()
+                board.setString("控えておいた文", forType: .string)
                 model.ask(.rewrite, wish: "短く", about: wallpaper)
-                precondition(asked.last?.contains("この画面に見せてから入れて") == true && asked.last?.hasSuffix("直したい点：短く") == true, "直しが渡っていない：\(asked)")
-                precondition(model.continuedAsk?.key == wallpaper)
+                await until { heard.count == 1 && !model.delivering }
+                precondition(heard[0]["chat"] == "new" && heard[0]["text"]?.hasSuffix("直したい点：短く") == true && heard[0]["text"]?.contains("この画面に見せてから入れて") == true, "\(heard)")
+                precondition(model.courierAllowed == true && model.activity[wallpaper]?.contains("送りました") == true, "\(model.activity)")
+                model.ask(.rewrite, wish: "丁寧に", about: wallpaper)
+                await until { heard.count == 2 && !model.delivering }
+                precondition(heard[1]["chat"] == "same" && heard[1]["text"]?.hasSuffix("直したい点：丁寧に") == true, "\(heard)")
+                precondition(board.string(forType: .string) == "控えておいた文", "コピーしてあった文が消えた")
+                // Claude に書きかけがあれば、それには触らず、新しいチャットで頼む。
+                tellClaude(["do": "type", "text": "書きかけ"])
+                await pause(1)
+                model.ask(.rewrite, wish: "やわらかく", about: wallpaper)
+                await until { heard.count == 3 && !model.delivering }
+                precondition(heard[2]["chat"] == "new" && heard[2]["text"]?.contains("書きかけ") == false, "\(heard)")
+                tellClaude(["do": "quit"])
+                // 本番と同じ開き方でも、部品が動いて返事をする。
+                let alone = await Courier.run("check", alone: true)
+                precondition([.sent, .denied].contains(alone), "部品が動かない：\(alone)")
+                NSApp.activate(ignoringOtherApps: true)
+                main?.makeKeyAndOrderFront(nil)
                 await pause(1)
                 shoot("draft")
                 // 人が 1 行を打ち直したのと同じ操作をする。

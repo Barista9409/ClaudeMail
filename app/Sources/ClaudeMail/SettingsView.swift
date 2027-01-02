@@ -122,6 +122,11 @@ private struct ClaudeSettings: View {
                     Button(seen == nil ? "入れる" : "入れ直す") { model.installExtension() }.buttonStyle(ActionStyle(primary: seen == nil))
                 }
             }
+            section("自動連携") {
+                row(model.linked && model.courierAllowed == true, "Claude で Enter を押す部品（ClaudeMail Helper）", model.courierAllowed == true ? "使えます。Claude に頼むとすぐ送ります" : "「アクセシビリティ」でオンにすると、Claude で Enter を押さなくて済みます") {
+                    Button("許可する") { model.allowCourier() }.buttonStyle(ActionStyle()).disabled(seen == nil || model.courierAllowed == true)
+                }
+            }
             section("Claude ができること") {
                 row(true, "渡したメールを読む", "ほかのメールや、ほかのアカウントは読めません") { EmptyView() }
                 Divider()

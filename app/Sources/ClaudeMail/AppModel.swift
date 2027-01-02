@@ -114,8 +114,11 @@ final class AppModel: ObservableObject {
     @Published var pending: [ThreadKey: String] = [:]
     @Published var activity: [ThreadKey: String] = [:]
     @Published var knowledgeFile: URL { didSet { UserDefaults.standard.set(knowledgeFile.path, forKey: "knowledgeFile") } }
-    /// Claude の下書きを返信欄にも入れてもらう。切っても、Claude の画面には出る。
+    /// Claude と自動連携するか。下書きを返信欄にも入れてもらい、Enter も代わりに押す。切っても、下書きは Claude の画面に出る。
     @Published var fillsDraft = UserDefaults.standard.object(forKey: "fillsDraft") as? Bool ?? true { didSet { UserDefaults.standard.set(fillsDraft, forKey: "fillsDraft") } }
+    /// Enter を押す部品に、macOS の許可があるか。まだ分からなければ nil。
+    @Published var courierAllowed: Bool?
+    var delivering = false
     /// 返信欄に入れてもらえるか。できなければ、下書きは Claude の画面に出る。
     var canFill: Bool { !alwaysInline && Self.extensionSeen != nil }
     @Published var alwaysInline: Bool { didSet { UserDefaults.standard.set(alwaysInline, forKey: "alwaysInline") } }
@@ -1297,7 +1300,7 @@ final class AppModel: ObservableObject {
         NSWorkspace.shared.openApplication(at: claude, configuration: NSWorkspace.OpenConfiguration())
     }
 
-    /// 指示を入れた新しいチャットを開く。2 回目からも同じ。拡張機能が今の返信の文も読むので、チャットが変わっても直せる。
+    /// Claude に頼む。自動連携なら送るところまでやり、そうでなければ、指示を入れた新しいチャットを開く。
     func ask(_ request: ClaudeRequest, wish: String = "", about key: ThreadKey? = nil) {
         guard let key = key ?? current, let thread = handedThread(key) else { return }
         guard Self.claudeApp != nil || SelfTest.isOn else {
@@ -1312,13 +1315,16 @@ final class AppModel: ObservableObject {
             prompt = inline.text
             activity[key] = inline.truncated
                 ? "長いため、古い部分を省いて渡しました。Claude で Enter を押してください" : "Claude で Enter を押してください。答えはコピーして返信欄に貼れます"
+        } else if linked {
+            // 続きなら、さっきのチャットにそのまま送る。
+            let old = handoffs.continued(key), id = old ?? handOff(key)
+            return deliver(request.prompt(handoffID: id, wish: wish), token: id, for: key, sameChat: old != nil)
         } else {
             if handoffs.continued(key) != nil { continuedAsk = (key, request, wish) }
-            prompt = request.prompt(handoffID: handOff(key), wish: wish, fill: fillsDraft)
-            activity[key] = request == .rewrite && fillsDraft ? "Claude で Enter を押すと、直した文がここに入ります" : "Claude で Enter を押してください"
+            prompt = request.prompt(handoffID: handOff(key), wish: wish, fill: false)
+            activity[key] = "Claude で Enter を押してください"
         }
-        let link = ClaudeRequest.link(prompt: prompt)
-        if SelfTest.isOn { SelfTest.asked.append(prompt) } else { NSWorkspace.shared.open(link) }
+        openClaude(prompt)
     }
 
     /// Claude に渡す内容。新しいメールには、元になるやり取りがない。

@@ -28,7 +28,7 @@ parts() {
     app/Sources/ClaudeMail/Calendar*|app/Sources/ClaudeMail/EventViews*) echo calendar mail ;;
     app/Sources/ClaudeMail/SideEditor*|app/Sources/ClaudeMail/ReadAll*|app/Sources/ClaudeMail/Groups*|app/Sources/ClaudeMail/HTMLView*|app/Sources/ClaudeMail/Windows*) echo list ;;
     app/Sources/ClaudeMail/MailExtras*|app/Sources/ClaudeMail/*Settings*|app/Sources/ClaudeMail/Printer*) echo mail ;;
-    app/Sources/ClaudeMail/Composer*|app/Sources/ClaudeMail/Draft*) echo write ;;
+    app/Sources/ClaudeMailHelper/*|app/Sources/ClaudeMail/Courier*|app/Sources/ClaudeMail/Composer*|app/Sources/ClaudeMail/Draft*) echo write ;;
     app/Sources/ClaudeMail/AppModel*|app/Sources/ClaudeMail/MailViews*|app/Sources/ClaudeMail/Keys*) echo list mail write ;;
     app/Sources/ClaudeMail/Updater*|scripts/check-update.sh) echo update ;;
     app/Sources/ClaudeMail/SelfTest.swift|scripts/check-app.sh|scripts/drag.swift|test/*|extension/test/app-check.mjs) echo list calendar mail write ;;

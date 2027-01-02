@@ -868,15 +868,15 @@ struct ClaudeBar: View {
         }
         .font(.system(size: 12))
         // Claude で拡張機能を入れて戻ってきたら、すぐ選べるようにする。
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in canFill = model.canFill }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in canFill = model.canFill; model.recheckCourier() }
         .onChange(of: [model.canFill], initial: true) { canFill = model.canFill }
     }
 
-    /// 下書きを返信欄にも入れるか。拡張機能が動くまでは入れられないので、選べない。
+    /// 自動で送り、下書きを返信欄にも入れるか。拡張機能が動くまではできないので、選べない。
     private var fill: some View {
-        Toggle("Claude の下書きを反映する", isOn: Binding(get: { canFill && model.fillsDraft }, set: { model.fillsDraft = $0 }))
+        Toggle("Claude と自動連携", isOn: Binding(get: { canFill && model.fillsDraft }, set: { model.setLinked($0) }))
             .toggleStyle(.switch).controlSize(.mini).fixedSize().disabled(!canFill)
-            .help(canFill ? "Claude が書いた返信の文を、ClaudeMail の返信欄にも入れる。切っても、Claude の画面には出る"
+            .help(canFill ? "頼むとすぐ Claude に送り、書いた返信の文を返信欄にも入れる。切ると、Claude で Enter を押すまで送らず、返信の文は Claude の画面にだけ出る"
                   : model.alwaysInline ? "設定で、拡張機能を使わないようにしています" : "拡張機能を入れると使えます")
     }
 
@@ -884,7 +884,11 @@ struct ClaudeBar: View {
             if let activity = model.activity[key] {
                 Text(activity).foregroundStyle(Theme.ink)
             } else if !writing {
-                Text("Claude で Enter を押すまで、内容は渡りません").foregroundStyle(Theme.sub)
+                Text(model.linked && model.courierAllowed != false ? "頼むと、すぐ Claude に送ります" : "Claude で Enter を押すまで、内容は渡りません").foregroundStyle(Theme.sub)
+            }
+            if model.linked, model.courierAllowed == false {
+                Button("Enter も自動にする（許可が要ります）") { model.allowCourier() }.buttonStyle(.plain).foregroundStyle(Theme.accent)
+                    .help("システム設定の「アクセシビリティ」で、ClaudeMail Helper をオンにします")
             }
             if model.continuedAsk?.key == key {
                 Button("さっきのチャットで頼む") { model.askInSameChat() }.buttonStyle(.plain).foregroundStyle(Theme.accent)
