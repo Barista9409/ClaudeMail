@@ -54,6 +54,14 @@ enum SelfTest {
             await until { names(.notice) == ["news", "trip", "expense"] && names(.reply) == ["wallpaper", "meeting"] }
             model.toast?.action()
             await until { names(.reply).contains("expense") }
+            // 並べ替えは、グループの中にも、分けない一覧にも効く。
+            model.order = .oldest
+            await until { model.visibleThreads.count >= 5 && model.sections.allSatisfy { s in zip(s.threads, s.threads.dropFirst()).allSatisfy { $0.date <= $1.date } } }
+            model.grouped = false
+            model.order = .sender
+            await pause(1)
+            shoot("sort")
+            (model.grouped, model.order) = (true, .newest)
             model.select(news)
             await pause(3)
             shoot("html")

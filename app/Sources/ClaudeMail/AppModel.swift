@@ -119,6 +119,7 @@ final class AppModel: ObservableObject {
     /// 一度決めたグループ。画面を描くたびに決め直さない。
     var known: [ThreadKey: (version: String, group: MailGroup)] = [:]
     @Published var grouped = UserDefaults.standard.object(forKey: "grouped") as? Bool ?? true { didSet { UserDefaults.standard.set(grouped, forKey: "grouped") } }
+    @Published var order = ThreadOrder(rawValue: UserDefaults.standard.string(forKey: "order") ?? "") ?? .newest { didSet { UserDefaults.standard.set(order.rawValue, forKey: "order") } }
     @Published var folded = Set((UserDefaults.standard.stringArray(forKey: "folded") ?? ["broadcast"]).compactMap(MailGroup.init)) {
         didSet { UserDefaults.standard.set(folded.map(\.rawValue), forKey: "folded") }
     }
@@ -358,11 +359,6 @@ final class AppModel: ObservableObject {
     }
     func cancelSignIn() { listener?.cancel() }
 
-    func askName(_ a: Account) {
-        let old = a.label == a.email ? "" : a.label
-        if let new = Ask.text("表示名", "\(a.email) を、左の欄などでどう出すかを決めます。空にすると、アドレスに戻ります。", value: old, button: "保存", mayBeEmpty: true) { rename(a.email, to: new) }
-    }
-
     func rename(_ email: String, to label: String) {
         let label = label.trimmingCharacters(in: .whitespaces)
         do {
@@ -425,7 +421,7 @@ final class AppModel: ObservableObject {
     var visibleThreads: [MailThread] { grouping ? sections.filter { !folded.contains($0.group) }.flatMap(\.threads) : allThreads }
 
     var allThreads: [MailThread] {
-        ThreadMerge.merge(shownAccounts.compactMap { a in lists[a.email].map { ($0.threads, $0.more) } })
+        order.sort(ThreadMerge.merge(shownAccounts.compactMap { a in lists[a.email].map { ($0.threads, $0.more) } }), outgoing: folder.isOutgoing)
     }
     var hasMore: Bool { shownAccounts.contains { lists[$0.email]?.more == true } }
     var selected: MailThread? { selectedID.flatMap { full[$0] } }
