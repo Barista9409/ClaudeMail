@@ -308,7 +308,8 @@ final class CalendarModel: ObservableObject {
                 guard let answer = Ask.choose("参加者に知らせますか？", "\(old.guests.count) 人の参加者がいる予定です。", ["知らせて保存", "知らせずに保存"]) else { return }
                 f.notify = answer == 0
             }
-            return save(f, scope: .one)
+            save(f, scope: .one)
+            return
         }
         // 決まりやカレンダーを変えるときは、1 回だけを変えることはできない。
         var scopes: [(String, SeriesScope)] = [("この予定", .one), ("これ以降のすべての予定", .following), ("すべての予定", .all)]

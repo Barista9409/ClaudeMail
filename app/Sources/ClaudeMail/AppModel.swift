@@ -106,7 +106,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var newKey: ThreadKey?
     @Published private(set) var sending: [ThreadKey: Outgoing] = [:]
     @Published private(set) var saved: [ThreadKey: String] = [:]
-    private var draftIDs: [ThreadKey: String] = [:]
+    var draftIDs: [ThreadKey: String] = [:]
     /// 片づける候補。確かめている間は nil。
     @Published var leftDrafts: [LeftDraft]?
     @Published var sweepOpen = false
