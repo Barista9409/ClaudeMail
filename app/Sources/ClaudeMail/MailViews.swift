@@ -684,6 +684,15 @@ struct Reader: View {
     @EnvironmentObject var model: AppModel
     var thread: MailThread
     @State private var opened: Set<String> = []
+    /// 前のメールを広げて見ているやり取り。
+    @State private var unfolded: ThreadKey?
+
+    private func isOpen(_ m: MailMessage) -> Bool { opened.contains(m.id) != (model.fresh[thread.id]?.contains(m.id) == true) }
+    /// 上に続く、読み終えた前のメール。3 通以上あれば 1 行にまとめる。未読や下書きから先は、まとめない。
+    private var earlier: [MailMessage] {
+        let run = Array(messages.dropLast().prefix { !$0.isDraft && model.fresh[thread.id]?.contains($0.id) != true })
+        return run.count >= 3 ? run : []
+    }
 
     private var composing: Bool { model.composing.contains(thread.id) && model.outgoing[thread.id] != nil }
     private var messages: [MailMessage] { model.outgoing[thread.id] == nil ? thread.messages : thread.messages.filter { !$0.isDraft } }
@@ -717,17 +726,34 @@ struct Reader: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 Text(thread.subject).font(.system(size: 22, weight: .bold)).textSelection(.enabled)
-                ForEach(messages) { m in
+                let earlier = earlier, folded = unfolded != thread.id
+                if !earlier.isEmpty { fold(earlier, folded) }
+                ForEach(folded ? Array(messages.dropFirst(earlier.count)) : messages) { m in
                     let last = m.id == messages.last?.id
-                    MessageCard(thread: thread, message: m, open: last || opened.contains(m.id) != (model.fresh[thread.id]?.contains(m.id) == true)) {
+                    MessageCard(thread: thread, message: m, open: last || isOpen(m)) {
                         if opened.remove(m.id) == nil { opened.insert(m.id) }
                     }
+                    .testSpot("card:\(m.id)")
                 }
             }
             .frame(maxWidth: 860, alignment: .leading)
             .padding(EdgeInsets(top: 24, leading: 28, bottom: 24, trailing: 28))
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    private func fold(_ earlier: [MailMessage], _ folded: Bool) -> some View {
+        let names = earlier.reduce(into: [String]()) { if !$0.contains($1.from.display) { $0.append($1.from.display) } }
+        return Button { unfolded = folded ? thread.id : nil } label: {
+            HStack(spacing: 8) {
+                Image(systemName: folded ? "chevron.right" : "chevron.down").font(.system(size: 12)).frame(width: 14)
+                Text("前のメール \(earlier.count) 通").font(.system(size: 13, weight: .semibold)).fixedSize()
+                Text(names.prefix(3).joined(separator: "、") + (names.count > 3 ? " ほか" : "")).font(.system(size: 12)).foregroundStyle(Theme.sub).lineLimit(1)
+                Spacer(minLength: 4)
+            }
+            .padding(.horizontal, 12).frame(height: 36).background(Theme.ground, in: RoundedRectangle(cornerRadius: 8)).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).help(folded ? "前のメールを表示する" : "前のメールをたたむ").testSpot("fold")
     }
 
     private var toolbar: some View {

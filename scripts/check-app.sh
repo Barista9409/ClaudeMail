@@ -9,7 +9,7 @@ export CLAUDEMAIL_TEST_PARTS=${CLAUDEMAIL_TEST_PARTS:-list calendar mail write}
 echo "区切り：$CLAUDEMAIL_TEST_PARTS"
 DRAGS=
 for part in $CLAUDEMAIL_TEST_PARTS; do case $part in
-  list) DRAGS="$DRAGS group open mail bulk" ;;
+  list) DRAGS="$DRAGS group open mail bulk fold" ;;
   calendar) DRAGS="$DRAGS event slot wheel" ;;
   write) DRAGS="$DRAGS file-body file-head" ;;
 esac; done

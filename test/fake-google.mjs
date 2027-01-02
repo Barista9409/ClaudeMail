@@ -67,6 +67,8 @@ function personal(base) {
     },
   };
 }
+// 長いやり取り。前のメールをまとめる表示を試す。
+const talk = (to) => [1, 2, 3, 4, 5].map((n) => message({ id: `log0-${n}`, from: n % 2 ? "経理担当 <keiri@example.net>" : `はな <${to}>`, to, subject: "日報 60", date: at(-26 + n), labels: ["SENT"], text: `${n} 通目の連絡です。\n\n確認をお願いします。` }));
 function work() {
   const to = "hana@work.example";
   return {
@@ -79,7 +81,7 @@ function work() {
       thread("sale", message({ from: "文具の店 <hello@stationery.example>", to, subject: "手帳の冬セール", date: at(-4, 10), labels: ["INBOX", "CATEGORY_PROMOTIONS"], extra: [["List-Unsubscribe", "<https://stationery.example/stop>"]], text: "全品20%引きです。ぜひご覧ください。" })),
       thread("invite", message({ from: "営業部 小林 <kobayashi@example.net>", to, subject: "招待：新年の顔合わせ", date: at(-5, 10), labels: [], text: "新年の顔合わせの招待です。", invite: ics(at(8, 13), at(8, 14)) })),
       // 下まで送ったときの続きの読み込みを試すための、古い送信済み。
-      ...[...Array(60).keys()].map((i) => thread(`log${i}`, message({ from: to, to: "経理担当 <keiri@example.net>", subject: `日報 ${60 - i}`, date: at(-20 - i), labels: ["SENT"], text: "本日分です。" }))),
+      ...[...Array(60).keys()].map((i) => thread(`log${i}`, ...(i ? [] : talk(to)), message({ id: i ? undefined : "log0-6", from: to, to: "経理担当 <keiri@example.net>", subject: `日報 ${60 - i}`, date: at(-20 - i), labels: ["SENT"], text: "本日分です。" }))),
     ],
     calendars: [[to, "仕事", "#B4540A", "owner", true]],
     events: { [to]: [{ id: "v1", iCalUID: "invite-1@example.net", summary: "新年の顔合わせ", start: { dateTime: at(8, 13).toISOString() }, end: { dateTime: at(8, 14).toISOString() }, attendees: [{ email: "kobayashi@example.net", organizer: true, responseStatus: "accepted" }, { email: to, self: true, responseStatus: "needsAction" }] }, { id: "w1", summary: "定例会議", start: { dateTime: at(0, 14).toISOString() }, end: { dateTime: at(0, 15).toISOString() } }] },

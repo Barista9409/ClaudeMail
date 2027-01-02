@@ -153,6 +153,17 @@ enum SelfTest {
                     await pause(0.5)
                 }
                 await until { !model.hasMore && model.visibleThreads.count >= 61 }
+                // 長いやり取りは、前のメールを 1 行にまとめ、押すと広がる。
+                let long = ThreadKey(account: "hana@work.example", id: "log0")
+                model.select(long)
+                await until { spots["fold"] != nil && spots["card:log0-6"] != nil }
+                precondition(spots["card:log0-1"] == nil && spots["card:log0-5"] == nil, "前のメールがまとまっていない")
+                await pause(1)
+                shoot("folded")
+                await drag("fold", from: "fold", to: "fold", press: CGSize(width: 200, height: 18))
+                await until { (1...5).allSatisfy { spots["card:log0-\($0)"] != nil } }
+                await pause(1)
+                shoot("unfolded")
                 // 受信トレイをすべて既読にして、元に戻す。左の未読の数も合う。
                 let box = Folder.system("INBOX")
                 model.open(box)
