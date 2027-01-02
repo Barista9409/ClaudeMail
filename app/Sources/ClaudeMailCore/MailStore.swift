@@ -96,6 +96,11 @@ public struct MailStore: Codable {
         put(thread)
     }
 
+    /// メール 1 通ずつ、既読にする・未読に戻す。
+    public mutating func setUnread(_ messages: Set<String>, _ unread: Bool) {
+        for thread in threads.values { if let new = thread.withUnread(messages, unread) { put(new) } }
+    }
+
     /// 変化を当てはめる。中身を読む必要があるやり取りの番号を返す。
     public mutating func apply(_ changes: MailChanges) -> [String] {
         var wanted: [String] = []
@@ -220,6 +225,13 @@ public struct MailCache: Sendable {
 }
 
 extension MailThread {
+    /// `messages` の未読の印を変えたもの。変わらなければ nil。
+    public func withUnread(_ ids: Set<String>, _ unread: Bool) -> MailThread? {
+        var new = self
+        for i in messages.indices where ids.contains(messages[i].id) { if unread { new.messages[i].labels.insert("UNREAD") } else { new.messages[i].labels.remove("UNREAD") } }
+        return new == self ? nil : new
+    }
+
     /// 前に読んだ本文が、いまの一覧と同じメールでできているなら、印だけ新しくして返す。
     public func refreshed(by summary: MailThread) -> MailThread? {
         guard messages.map(\.id) == summary.messages.map(\.id) else { return nil }

@@ -78,6 +78,10 @@ final class AppModel: ObservableObject {
 
     // メール
     @Published private(set) var lists: [String: List] = [:]
+    /// 続きの読み込みに失敗した。自動では繰り返さない。
+    @Published private(set) var moreFailed = false
+    /// すべて既読にしている途中のフォルダー。
+    @Published var clearing: Folder?
     @Published private(set) var labels: [String: [MailLabel]] = [:] {
         didSet {
             let unread = labels.values.joined().filter { $0.id == "INBOX" }.reduce(0) { $0 + $1.unread }
@@ -427,13 +431,20 @@ final class AppModel: ObservableObject {
     var selected: MailThread? { selectedID.flatMap { full[$0] } }
 
     func count(_ folder: Folder) -> Int {
-        guard let id = folder.labelID else { return 0 }
+        let id = folder.countID
         let shown: [String]
         if case .label(let account, _, _) = folder { shown = [account] } else { shown = accounts.map(\.email).filter { filter == nil || $0 == filter } }
         return shown.reduce(0) { sum, email in
             let label = labels[email]?.first { $0.id == id }
             return sum + ((id == "DRAFT" ? label?.total : label?.unread) ?? 0)
         }
+    }
+
+    /// フォルダー名の後ろに付ける数。下書きは件数、ほかは未読。なければ空。
+    func countText(_ folder: Folder) -> String {
+        let n = count(folder)
+        let over = accounts.contains { a in (filter == nil || a.email == filter) && labels[a.email]?.first { $0.id == folder.countID }?.over == true }
+        return n == 0 ? "" : "（\(n)\(over ? "+" : "")）"
     }
 
     func open(_ folder: Folder) {
@@ -460,6 +471,7 @@ final class AppModel: ObservableObject {
 
     func reload() {
         lists = [:]
+        moreFailed = false
         for a in accounts { publish(a.email) }
         refresh(quiet: false)
     }
@@ -529,7 +541,13 @@ final class AppModel: ObservableObject {
                 if changed || thorough || lists[email] == nil {
                     let page = try await gmail(email).list(folder, query: query, page: nil, known: stores[email]?.threads ?? [:])
                     guard now == generation else { return }
-                    lists[email] = List(threads: page.threads, more: page.next != nil, token: page.next)
+                    var new = List(threads: page.threads, more: page.next != nil, token: page.next)
+                    // 続きまで読んであれば、古い側は残す。
+                    if let old = lists[email], new.more, old.threads.count > new.threads.count, let floor = page.threads.map(\.date).min() {
+                        let ids = Set(page.threads.map(\.threadID)), rest = old.threads.filter { $0.date < floor && !ids.contains($0.threadID) }
+                        if !rest.isEmpty { new = List(threads: new.threads + rest, more: old.more, token: old.token) }
+                    }
+                    lists[email] = new
                 }
             }
             if errors[email] != nil { errors[email] = nil }
@@ -616,6 +634,7 @@ final class AppModel: ObservableObject {
     func loadMore() {
         guard !loading else { return }
         loading = true
+        moreFailed = false
         let (now, folder, searched) = (generation, scope, searched)
         Task {
             for a in shownAccounts where lists[a.email]?.more == true {
@@ -630,7 +649,7 @@ final class AppModel: ObservableObject {
                             lists[a.email]?.token = page.next
                         }
                     }
-                } catch { fail("続きを読み込めませんでした", error); break }
+                } catch { moreFailed = now == generation; fail("続きを読み込めませんでした", error); break }
             }
             if now == generation { loading = false }
         }
@@ -790,6 +809,16 @@ final class AppModel: ObservableObject {
         var out: Set<String> = []
         for (key, id) in draftIDs where outgoing[key]?.account == account { if let m = try await api.draftMessage(id) { out.insert(m) } }
         return out
+    }
+    /// 手元の控えと画面で、既読にする・未読に戻す。
+    func setUnread(_ messages: Set<String>, _ account: String, _ unread: Bool) {
+        stores[account]?.setUnread(messages, unread)
+        for (key, thread) in full where key.account == account { if let new = thread.withUnread(messages, unread) { full[key] = new } }
+        if let list = lists[account] {
+            let new = list.threads.map { $0.withUnread(messages, unread) ?? $0 }
+            if new != list.threads { lists[account]?.threads = new }
+        }
+        keep(account)
     }
     func distrust(_ account: String) { stores[account]?.distrust() }
     /// 下書きだけを、手元でもゴミ箱へ移す・戻す。

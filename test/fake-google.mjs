@@ -78,6 +78,8 @@ function work() {
       thread("expense", message({ from: "経理担当 <keiri@example.net>", to, subject: "経費精算の締め切り", date: at(-3, 10), labels: ["INBOX", "Label_9"], text: "12月分の経費精算は、1月5日（火）までに提出をお願いします。" })),
       thread("sale", message({ from: "文具の店 <hello@stationery.example>", to, subject: "手帳の冬セール", date: at(-4, 10), labels: ["INBOX", "CATEGORY_PROMOTIONS"], extra: [["List-Unsubscribe", "<https://stationery.example/stop>"]], text: "全品20%引きです。ぜひご覧ください。" })),
       thread("invite", message({ from: "営業部 小林 <kobayashi@example.net>", to, subject: "招待：新年の顔合わせ", date: at(-5, 10), labels: [], text: "新年の顔合わせの招待です。", invite: ics(at(8, 13), at(8, 14)) })),
+      // 下まで送ったときの続きの読み込みを試すための、古い送信済み。
+      ...[...Array(60).keys()].map((i) => thread(`log${i}`, message({ from: to, to: "経理担当 <keiri@example.net>", subject: `日報 ${60 - i}`, date: at(-20 - i), labels: ["SENT"], text: "本日分です。" }))),
     ],
     calendars: [[to, "仕事", "#B4540A", "owner", true]],
     events: { [to]: [{ id: "v1", iCalUID: "invite-1@example.net", summary: "新年の顔合わせ", start: { dateTime: at(8, 13).toISOString() }, end: { dateTime: at(8, 14).toISOString() }, attendees: [{ email: "kobayashi@example.net", organizer: true, responseStatus: "accepted" }, { email: to, self: true, responseStatus: "needsAction" }] }, { id: "w1", summary: "定例会議", start: { dateTime: at(0, 14).toISOString() }, end: { dateTime: at(0, 15).toISOString() } }] },
@@ -180,7 +182,7 @@ function gmail(req, url, raw, body, user, send, fail) {
     }
     if (m === "PATCH") { user.labels.find(([id]) => id === p[1])[1] = body.name; return send(200, { id: p[1], name: body.name }); }
     if (m === "DELETE") { user.labels = user.labels.filter(([id]) => id !== p[1]); return send(204, {}); }
-    const all = [...["INBOX", "SENT", "DRAFT", "SPAM", "TRASH", "STARRED", "UNREAD"].map((id) => ({ id, name: id, type: "system" })), ...user.labels.map(([id, name]) => ({ id, name, type: "user" }))];
+    const all = [...["INBOX", "SENT", "DRAFT", "SPAM", "TRASH", "STARRED", "IMPORTANT", "UNREAD", "CATEGORY_SOCIAL", "CATEGORY_PROMOTIONS", "CATEGORY_UPDATES", "CATEGORY_FORUMS"].map((id) => ({ id, name: id, type: "system" })), ...user.labels.map(([id, name]) => ({ id, name, type: "user" }))];
     if (!p[1]) return send(200, { labels: all });
     const hit = user.threads.filter((t) => labelsOf(t).has(p[1]));
     return send(200, { ...all.find((l) => l.id === p[1]), threadsTotal: hit.length, threadsUnread: hit.filter((t) => labelsOf(t).has("UNREAD")).length });
@@ -193,7 +195,9 @@ function gmail(req, url, raw, body, user, send, fail) {
       if (text?.startsWith("-in:inbox -in:sent")) hit = hit.filter((t) => t.messages.some((x) => !["INBOX", "SENT", "DRAFT"].some((l) => x.labelIds.includes(l))));
       else if (/^before:\d+$/.test(text ?? "")) hit = hit.filter((t) => t.messages.some((x) => Number(x.internalDate) < Number(text.slice(7)) * 1000));
       else if (text) hit = hit.filter((t) => JSON.stringify(t.messages.map((x) => [x.snippet, x.payload.headers])).includes(text));
-      return send(200, { threads: hit.map(({ id, historyId }) => ({ id, historyId, snippet: "" })), resultSizeEstimate: hit.length });
+      const from = Number(q.get("pageToken") ?? 0), most = Number(q.get("maxResults") ?? 100), rest = hit.length > from + most;
+      hit = hit.slice(from, from + most);
+      return send(200, { ...(rest && { nextPageToken: String(from + most) }), threads: hit.map(({ id, historyId }) => ({ id, historyId, snippet: "" })), resultSizeEstimate: hit.length });
     }
     const t = user.threads.find((x) => x.id === p[1]);
     if (!t) return fail(404, "Requested entity was not found.", "notFound");
@@ -206,9 +210,23 @@ function gmail(req, url, raw, body, user, send, fail) {
   }
   if (p[0] === "messages" && m === "GET" && !p[2]) {
     const all = user.threads.flatMap((t) => t.messages);
-    if (!p[1]) return send(200, { messages: all.filter((x) => q.getAll("labelIds").every((l) => x.labelIds.includes(l))).map(({ id }) => ({ id })) });
+    if (!p[1]) {
+      const bins = q.get("includeSpamTrash") === "true" ? [] : ["SPAM", "TRASH"], out = [...bins, ...(q.get("q")?.startsWith("-in:inbox -in:sent") ? ["INBOX", "SENT", "DRAFT"] : [])];
+      const hit = all.filter((x) => q.getAll("labelIds").every((l) => x.labelIds.includes(l)) && !out.some((l) => x.labelIds.includes(l)));
+      return send(200, { messages: hit.map(({ id }) => ({ id, threadId: user.threads.find((t) => t.messages.some((x) => x.id === id)).id })) });
+    }
     const x = all.find((y) => y.id === p[1]);
     return x ? send(200, { ...x, payload: { headers: x.payload.headers } }) : fail(404, "Requested entity was not found.", "notFound");
+  }
+  if (p[0] === "messages" && p[1] === "batchModify") {
+    for (const t of user.threads) for (const x of t.messages) if (body.ids.includes(x.id)) {
+      const a = (body.addLabelIds ?? []).filter((l) => !x.labelIds.includes(l)), r = (body.removeLabelIds ?? []).filter((l) => x.labelIds.includes(l));
+      x.labelIds = [...x.labelIds, ...a].filter((l) => !r.includes(l));
+      if (a.length) log("labelsAdded", t, x, a);
+      if (r.length) log("labelsRemoved", t, x, r);
+      if (a.length || r.length) t.historyId = String(seq);
+    }
+    return send(204, {});
   }
   if (p[0] === "messages" && (p[2] === "trash" || p[2] === "untrash")) {
     const t = user.threads.find((y) => y.messages.some((x) => x.id === p[1])), x = t?.messages.find((y) => y.id === p[1]);

@@ -138,6 +138,36 @@ final class GoogleTests: XCTestCase {
     }
 
     /// 振り分けと自動返信は、追加の許可があるときだけ変えられる。
+    func testUnreadAndReadAll() async throws {
+        let gmail = GmailAPI(session: try await signIn(), account: "hana@example.com")
+        func counts() async throws -> [String: Int] { Dictionary(uniqueKeysWithValues: try await gmail.labels().map { ($0.id, $0.unread) }) }
+        let before = try await counts()
+        XCTAssertEqual(before["INBOX"], 1)
+        XCTAssertEqual(before["SPAM"], 1)
+        // 迷惑メールの未読は、すべてのメールに数えない。
+        XCTAssertEqual(before["#all"], 1)
+        XCTAssertEqual(before["#archive"], 0)
+
+        let inbox = try await gmail.unread(.system("INBOX"), page: nil)
+        XCTAssertEqual(inbox.found.map(\.thread), ["wallpaper"])
+        XCTAssertNil(inbox.next)
+        var store = MailStore()
+        store.setTop(.system("INBOX"), try await gmail.list(.system("INBOX"), query: "", page: nil))
+        try await gmail.setUnread(inbox.found.map(\.id), false)
+        store.setUnread(Set(inbox.found.map(\.id)), false)
+        XCTAssertFalse(store.threads.values.contains(where: \.unread))
+        let after = try await counts()
+        XCTAssertEqual(after["INBOX"], 0)
+        XCTAssertEqual(after["#all"], 0)
+        XCTAssertEqual(after["SPAM"], 1)
+        // 元に戻す。
+        try await gmail.setUnread(inbox.found.map(\.id), true)
+        store.setUnread(Set(inbox.found.map(\.id)), true)
+        let back = try await counts()
+        XCTAssertEqual(back, before)
+        XCTAssertEqual(store.threads["wallpaper"]?.unread, true)
+    }
+
     func testMailSettings() async throws {
         let plain = GmailAPI(session: try await signIn(), account: "hana@example.com")
         let old = try await plain.filters()

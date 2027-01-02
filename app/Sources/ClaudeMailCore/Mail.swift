@@ -117,6 +117,8 @@ public enum Folder: Hashable, Codable {
         case .all, .archive: nil
         }
     }
+    /// 未読の数をしまう名前。Gmail にラベルがない場所は、自分で数えて、この名前で覚える。
+    public var countID: String { labelID ?? (self == .archive ? "#archive" : "#all") }
     public var name: String {
         switch self {
         case .all: return "すべてのメール"
@@ -137,6 +139,8 @@ public struct MailLabel: Equatable, Identifiable, Codable {
     public var isUser: Bool
     public var unread: Int
     public var total: Int
+    /// 数えきれず、`unread` より多い。
+    public var over: Bool?
 }
 
 /// 複数アカウントの一覧を、新しい順に 1 本にまとめる。

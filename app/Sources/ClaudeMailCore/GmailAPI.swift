@@ -33,14 +33,52 @@ public struct GmailAPI: Sendable {
         struct Reply: Decodable { var labels: [LabelDTO]? }
         let all = try await session.json(Reply.self, url("labels")).labels ?? []
         let wanted = all.filter { $0.type == "user" || Self.counted.contains($0.id) }
-        return try await inOrder(wanted) { item in
+        let real = try await inOrder(wanted) { (item: LabelDTO) -> MailLabel in
             if var same = old.first(where: { $0.id == item.id }), !changed.contains(item.id) { same.name = item.name; return same }
             return try await session.json(LabelDTO.self, url("labels/\(item.id)")).label
         }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        // アーカイブとすべてのメールにはラベルがないので、未読のメールを並べて数える。
+        let rest = try await inOrder([Folder.archive, .all]) { (folder: Folder) -> MailLabel in
+            if let same = old.first(where: { $0.id == folder.countID }), !changed.contains("UNREAD") { return same }
+            let (found, next) = try await unread(folder, page: nil)
+            return MailLabel(id: folder.countID, name: folder.name, isUser: false, unread: Set(found.map(\.thread)).count, total: 0, over: next != nil)
+        }
+        return real + rest
     }
 
-    private static let counted: Set = ["INBOX", "DRAFT", "SPAM"]
+    private static let counted = Set(Folder.main.compactMap(\.labelID) + Folder.categories.compactMap(\.labelID))
+
+    /// 未読のメールの番号を、500 通ずつ。
+    public func unread(_ folder: Folder, page: String?) async throws -> (found: [(id: String, thread: String)], next: String?) {
+        struct Reply: Decodable {
+            struct Item: Decodable { var id: String; var threadId: String }
+            var messages: [Item]?
+            var nextPageToken: String?
+        }
+        var q = [("maxResults", "500"), ("labelIds", "UNREAD")] + Self.place(folder, query: "")
+        if let page { q.append(("pageToken", page)) }
+        let reply = try await session.json(Reply.self, url("messages", q))
+        return ((reply.messages ?? []).map { ($0.id, $0.threadId) }, reply.nextPageToken)
+    }
+
+    /// 既読にする・未読に戻す。
+    public func setUnread(_ messages: [String], _ unread: Bool) async throws {
+        for start in stride(from: 0, to: messages.count, by: 1000) {
+            let body = ["ids": Array(messages[start..<min(start + 1000, messages.count)]), unread ? "addLabelIds" : "removeLabelIds": ["UNREAD"]]
+            _ = try await session.request("POST", url("messages/batchModify"), body: try JSONSerialization.data(withJSONObject: body))
+        }
+    }
+
+    /// Gmail に「この場所の中」と伝える書き方。
+    private static func place(_ folder: Folder, query: String) -> [(String, String)] {
+        var q: [(String, String)] = []
+        if let id = folder.labelID { q.append(("labelIds", id)) }
+        if ["SPAM", "TRASH"].contains(folder.labelID) { q.append(("includeSpamTrash", "true")) }
+        let search = [folder == .archive ? "-in:inbox -in:sent -in:drafts -in:chats" : "", query].filter { !$0.isEmpty }.joined(separator: " ")
+        if !search.isEmpty { q.append(("q", search)) }
+        return q
+    }
 
     // MARK: 同期
 
@@ -87,11 +125,7 @@ public struct GmailAPI: Sendable {
             var threads: [Item]?
             var nextPageToken: String?
         }
-        var q: [(String, String)] = [("maxResults", String(max ?? (folder == .system("INBOX") ? 40 : 25)))]
-        if let id = folder.labelID { q.append(("labelIds", id)) }
-        if ["SPAM", "TRASH"].contains(folder.labelID) { q.append(("includeSpamTrash", "true")) }
-        let search = [folder == .archive ? "-in:inbox -in:sent -in:drafts -in:chats" : "", query].filter { !$0.isEmpty }.joined(separator: " ")
-        if !search.isEmpty { q.append(("q", search)) }
+        var q = [("maxResults", String(max ?? (folder == .system("INBOX") ? 40 : 25)))] + Self.place(folder, query: query)
         if let page { q.append(("pageToken", page)) }
         let reply = try await session.json(Reply.self, url("threads", q))
         let threads = try await inOrder(reply.threads ?? []) { item -> MailThread? in

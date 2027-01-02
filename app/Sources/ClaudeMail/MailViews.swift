@@ -167,7 +167,7 @@ private struct Sidebar: View {
     @ViewBuilder private var mail: some View {
         ForEach(Folder.main, id: \.self) { f in folder(f) { Image(systemName: Self.icon(f)) } }
         Button { showCategories.toggle() } label: {
-            row(false, "カテゴリ", 0) { Image(systemName: showCategories ? "chevron.down" : "chevron.right") }
+            row(false, "カテゴリ", "") { Image(systemName: showCategories ? "chevron.down" : "chevron.right") }
         }
         .buttonStyle(.plain)
         if showCategories { ForEach(Folder.categories, id: \.self) { f in folder(f) { Image(systemName: "tag") }.padding(.leading, 12) } }
@@ -188,26 +188,27 @@ private struct Sidebar: View {
             }
             ForEach(labels) { l in
                 folder(l.folder) { Image(systemName: "tag.fill").foregroundStyle(Theme.account(l.account)) }
-                    .contextMenu {
-                        if case .label(let account, let id, let name) = l.folder { Button("名前を変える…") { model.renameLabel(id, name, account) } }
-                    }
             }
         }
     }
 
     private func folder(_ f: Folder, @ViewBuilder icon: @escaping () -> some View) -> some View {
-        Button { model.open(f) } label: { row(model.folder == f, f.name, model.count(f), icon: icon) }.buttonStyle(.plain)
+        Button { model.open(f) } label: { row(model.folder == f, f.name, model.countText(f), icon: icon) }.buttonStyle(.plain)
             .accessibilityAddTraits(model.folder == f ? .isSelected : [])
+            .contextMenu {
+                if f != .system("DRAFT") { Button("すべて既読にする…") { model.askReadAll(f) }.disabled(!model.canReadAll(f)) }
+                if case .label(let account, let id, let name) = f { Button("名前を変える…") { model.renameLabel(id, name, account) } }
+            }
             .modifier(MailDrop(place: Place(f)))
             .testSpot("folder:\(f.name)")
     }
 
-    private func row(_ on: Bool, _ title: String, _ count: Int, @ViewBuilder icon: () -> some View) -> some View {
+    private func row(_ on: Bool, _ title: String, _ count: String, @ViewBuilder icon: () -> some View) -> some View {
         HStack(spacing: 8) {
             icon().font(.system(size: 12)).frame(width: 18)
             Text(title).font(.system(size: 13, weight: on ? .semibold : .regular)).lineLimit(1)
+            if !count.isEmpty { Text(count).font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.sub).fixedSize().padding(.leading, -6) }
             Spacer(minLength: 0)
-            if count > 0 { Text("\(count)").font(.system(size: 12)).foregroundStyle(Theme.sub) }
         }
         .padding(.horizontal, 10).frame(height: 30)
         .background(on ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 7))
@@ -221,7 +222,7 @@ private struct Sidebar: View {
             ForEach(calendar.calendars.filter { $0.account == a.email }) { c in
                 let on = calendar.isShown(c)
                 Button { calendar.toggle(c) } label: {
-                    row(false, c.name, 0) { Image(systemName: on ? "checkmark.square.fill" : "square").font(.system(size: 14)).foregroundStyle(Color(css: c.color)) }
+                    row(false, c.name, "") { Image(systemName: on ? "checkmark.square.fill" : "square").font(.system(size: 14)).foregroundStyle(Color(css: c.color)) }
                 }
                 .buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
             }
@@ -296,6 +297,10 @@ private struct ThreadList: View {
                 if model.folder == .system("DRAFT"), model.searched.isEmpty {
                     Button("片づける…") { model.beginSweep() }.buttonStyle(ActionStyle(small: true)).help("いらない下書きを見分けて、まとめてゴミ箱へ移します")
                 }
+                if model.searched.isEmpty, model.canReadAll(model.folder) {
+                    IconButton(title: "「\(model.folder.name)」をすべて既読にする", icon: "envelope.open") { model.askReadAll(model.folder) }
+                }
+                if model.clearing != nil { ProgressView().controlSize(.small).help("既読にしています") }
                 IconButton(title: "新しいメールを確かめる（⌘R）", icon: "arrow.clockwise") { model.refresh(quiet: false, thorough: true) }
             }
             .padding(EdgeInsets(top: model.sidebar ? 12 : 36, leading: 14, bottom: 4, trailing: 8))
@@ -345,7 +350,7 @@ private struct ThreadList: View {
                                 }
                             }
                         } else { ForEach(threads) { row($0) } }
-                        if model.hasMore { Button("続きを読み込む") { model.loadMore() }.buttonStyle(ActionStyle()).padding(16) }
+                        if model.hasMore { MoreRow().id("more:\(model.folder)/\(model.searched)/\(model.filter ?? "")") }
                     }
                     if threads.isEmpty, model.loading {
                         Text("読み込んでいます…").font(.system(size: 13)).foregroundStyle(Theme.sub).padding(24)

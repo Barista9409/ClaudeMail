@@ -138,6 +138,25 @@ enum SelfTest {
             model.open(.system("INBOX"))
             precondition(!model.allThreads.isEmpty, "前に見た一覧が、すぐ出ていない")
             await until { model.visibleThreads.contains { $0.id == wallpaper } && model.visibleThreads.contains { $0.id == trip } }
+            // 下まで送ると、押さなくても続きを読み込む。
+            model.open(.system("SENT"))
+            await until { !model.loading && model.hasMore && model.visibleThreads.count >= 20 }
+            for _ in 0..<40 where model.hasMore {
+                if let last = model.visibleThreads.last { model.select(last.id) }
+                await pause(0.5)
+            }
+            precondition(!model.hasMore && model.visibleThreads.count >= 61, "続きが読み込まれない：\(model.visibleThreads.count) 件")
+            // 受信トレイをすべて既読にして、元に戻す。左の未読の数も合う。
+            let box = Folder.system("INBOX")
+            model.open(box)
+            await until { model.countText(box) == "（1）" && rows["meeting"]?[1] == true }
+            await pause(1)
+            shoot("unread")
+            model.readAll(box)
+            await until { model.clearing == nil && model.countText(box) == "" && rows["meeting"]?[1] == false }
+            precondition(model.toast?.text == "「受信トレイ」の 1 通を既読にしました")
+            model.toast?.action()
+            await until { model.countText(box) == "（1）" && rows["meeting"]?[1] == true }
             model.select(wallpaper)
             await until { model.selected?.id == wallpaper }
 
