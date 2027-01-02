@@ -1,7 +1,9 @@
 set -x
 D=$(mktemp -d); export TRY_DIR=$D
-npm i --prefix $D electron@latest >/dev/null 2>&1
+npm i --prefix $D electron@latest 2>&1 | tail -3
+(cd $D/node_modules/electron && node install.js)
 E=$D/node_modules/electron/dist/Electron.app
+[ -d $E ] || { ls -R $D/node_modules/electron | head -40; exit 1; }
 /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier io.github.barista9409.mailer.fake-claude" $E/Contents/Info.plist
 codesign --force --deep --sign - $E
 swiftc -O app/Sources/ClaudeMailHelper/main.swift -o $D/helper
