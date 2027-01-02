@@ -6,6 +6,6 @@ app.whenReady().then(async () => {
   setInterval(async () => {
     const f = dir + "/open.json";
     if (fs.existsSync(f)) { const o = JSON.parse(fs.readFileSync(f)); fs.unlinkSync(f); await w.webContents.executeJavaScript(`openChat(${JSON.stringify(o)})`); app.focus({ steal: true }); }
-    fs.writeFileSync(dir + "/sent.json", JSON.stringify(await w.webContents.executeJavaScript("sent")));
+    fs.writeFileSync(dir + "/sent.json", JSON.stringify(await w.webContents.executeJavaScript("sent.concat({box:e.innerText})")));
   }, 200);
 });

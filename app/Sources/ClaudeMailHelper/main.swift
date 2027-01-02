@@ -120,8 +120,17 @@ case "paste":
     guard let seen = until(5, { () -> [Node]? in let now = look(); return now.said && !now.fields.isEmpty ? now.fields : nil }) else { finish("elsewhere") }
     let field = seen.first { attribute($0.element, kAXFocusedAttribute) as? Bool == true } ?? seen.last!
     let text = field.value.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{200B}\u{FEFF}\u{FFFC}")))
-    guard text.isEmpty || text == attribute(field.element, kAXPlaceholderValueAttribute) as? String else { finish("busy", "\(text.count) 文字") }
     guard focus(field.element), front() == pid else { finish("failed", "入力欄を選べない") }
+    // 空の欄に薄く出る案内（「返信する…」など）も、中身として読めてしまう。全部選んでみて、選べる文字があれば書きかけ。
+    if !text.isEmpty {
+        press(0, .maskCommand)
+        wait(0.4)
+        let picked = attribute(field.element, kAXSelectedTextAttribute) as? String ?? ""
+        press(124)
+        wait(0.1)
+        guard picked.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { finish("busy", "\(picked.count) 文字") }
+        guard front() == pid else { finish("failed", "画面が変わった") }
+    }
     // コピーしてあったものは、貼った後で戻す。
     let board = NSPasteboard.general
     let kept = (board.pasteboardItems ?? []).map { item -> NSPasteboardItem in
@@ -139,6 +148,11 @@ case "paste":
     let pasted: Bool? = until(4) { read(field.element).value.contains(token) ? true : nil }
     if board.changeCount == count { board.clearContents(); if !kept.isEmpty { board.writeObjects(kept) } }
     guard pasted == true else { finish("unsure", "貼れたか分からない") }
+    // 貼った後も元の文が残っていれば、書きかけだった。貼った分を取り消して、送らない。
+    if !text.isEmpty, read(field.element).value.replacingOccurrences(of: prompt, with: "").contains(text) {
+        press(6, .maskCommand)
+        finish("busy", "書きかけがあった")
+    }
     submit(field.element)
 default: finish("failed", "知らない頼み")
 }

@@ -11,6 +11,7 @@ let app = NSApplication.shared
 app.setActivationPolicy(.regular)
 let menu = NSMenu(), item = NSMenuItem(), edit = NSMenu(title: "編集")
 edit.addItem(withTitle: "ペースト", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+edit.addItem(withTitle: "すべてを選択", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
 item.submenu = edit
 menu.addItem(item)
 app.mainMenu = menu
