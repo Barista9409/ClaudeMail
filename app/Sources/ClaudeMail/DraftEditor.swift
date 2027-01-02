@@ -26,7 +26,7 @@ final class EditorHandle: ObservableObject {
     func add(image: NSImage) { coordinator?.add(image) }
 }
 
-/// 返信欄の入力部分。Claude が書いたままの文に、黄色を付ける。
+/// 返信欄の入力部分。
 struct DraftEditor: NSViewRepresentable {
     @Binding var draft: Draft
     var handle: EditorHandle
@@ -160,7 +160,6 @@ struct DraftEditor: NSViewRepresentable {
             loading = false
             current = draft
             synced = draft
-            highlight()
         }
 
         // MARK: 書式
@@ -272,7 +271,6 @@ struct DraftEditor: NSViewRepresentable {
 
         func textDidChange(_ notification: Notification) {
             decorate()
-            highlight()
             synced = current
             binding.wrappedValue = current
         }
@@ -284,20 +282,6 @@ struct DraftEditor: NSViewRepresentable {
                 let on = range.length > 0 && range.location < (view.textStorage?.length ?? 0)
                     ? view.textStorage?.attribute(.draftBold, at: range.location, effectiveRange: nil) != nil : view.typingAttributes[.draftBold] != nil
                 if self.handle.bold != on { self.handle.bold = on }
-            }
-        }
-
-        private func highlight() {
-            guard let layout = view?.layoutManager, let storage = view?.textStorage else { return }
-            let text = storage.string as NSString
-            let length = text.length
-            layout.removeTemporaryAttribute(.backgroundColor, forCharacterRange: NSRange(location: 0, length: length))
-            for range in current.claudeRanges where range.upperBound <= length {
-                // 改行まで塗ると行の右端まで黄色になるので、文字のある所だけにする。
-                text.enumerateSubstrings(in: range, options: [.byLines, .substringNotRequired]) { _, line, _, _ in
-                    guard line.length > 0 else { return }
-                    layout.addTemporaryAttribute(.backgroundColor, value: NSColor(Theme.marker), forCharacterRange: line)
-                }
             }
         }
     }

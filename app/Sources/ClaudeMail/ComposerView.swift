@@ -179,13 +179,6 @@ struct Composer: View {
     private var foot: some View {
         HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
-                if !mail.draft.claudeRanges.isEmpty {
-                    HStack(spacing: 6) {
-                        RoundedRectangle(cornerRadius: 3).fill(Theme.marker).frame(width: 12, height: 12)
-                            .overlay(RoundedRectangle(cornerRadius: 3).stroke(Color(hex: 0xC9AE33)))
-                        Text("黄色は Claude が書いたまま")
-                    }
-                }
                 if model.attaching.contains(key) { Text("元のメールの添付を付けています…") } else if let saved = model.saved[key] { Text(saved) }
             }
             .font(.system(size: 12)).foregroundStyle(Theme.sub).lineLimit(2)
