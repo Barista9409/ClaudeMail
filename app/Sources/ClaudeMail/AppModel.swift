@@ -832,6 +832,8 @@ final class AppModel: ObservableObject {
         guard !jobs.isEmpty else { return }
         let front = frontMail.flatMap { keys == [$0] ? $0 : nil }
         leave(jobs, openNext: front == nil)
+        // 検索中は、移した行も一覧に残る。選んだままにすると、次に選んだものと一緒にまた動いてしまう。
+        if place != .starred, !picked.isEmpty, picked.isSubset(of: keys) { unselect() }
         // 1 通だけの窓で片づけたら、その窓は閉じる。
         if let front, place != .inbox { windows[front]?.close() }
         // 知らせと「元に戻す」は、Gmail の返事を待たずに出す。

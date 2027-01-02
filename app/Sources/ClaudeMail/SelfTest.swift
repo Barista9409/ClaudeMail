@@ -114,8 +114,27 @@ enum SelfTest {
             model.open(.archive)
             await until { model.visibleThreads.count == 4 }
             await pause(1)
+            await until { model.visibleThreads.allSatisfy { rows[$0.threadID]?[0] == false } }
             shoot("archive")
-            model.lastUndo?()
+            // 検索の結果から範囲で選ぶ。色の付いた行と、動くメールが、ぴったり同じになる。
+            model.query = "の"
+            model.search()
+            let insurance = ThreadKey(account: "hana@example.com", id: "insurance")
+            await until { !model.loading && Set(model.visibleThreads.map(\.id)).isSuperset(of: [wallpaper, trip, insurance]) }
+            let found = model.visibleThreads.map(\.id), range = Array(found[found.firstIndex(of: wallpaper)!...found.firstIndex(of: trip)!])
+            model.click(wallpaper, [])
+            await until { model.selected?.id == wallpaper }
+            model.click(trip, .shift)
+            await until { found.allSatisfy { rows[$0.id]?[0] == range.contains($0) } }
+            precondition(model.targets == range && !range.contains(insurance), "選んだ行と、動かす相手が違う")
+            await pause(1)
+            shoot("search-range")
+            let before = Set(found.filter { model.thread($0)!.labels.contains("INBOX") })
+            precondition(before.isDisjoint(with: [wallpaper, trip]))
+            // 受信トレイへ移す。選んだものだけが動き、選択は外れる。
+            model.move(model.targets, to: .inbox)
+            await until { model.picked.isEmpty && found.allSatisfy { rows[$0.id]?[0] == false } }
+            precondition(Set(found.filter { model.thread($0)!.labels.contains("INBOX") }) == before.union(range), "選んでいないメールまで動いた")
             model.open(.system("INBOX"))
             precondition(!model.allThreads.isEmpty, "前に見た一覧が、すぐ出ていない")
             await until { model.visibleThreads.contains { $0.id == wallpaper } && model.visibleThreads.contains { $0.id == trip } }
