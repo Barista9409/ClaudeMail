@@ -12,11 +12,6 @@ concurrency:
 jobs:
   build:
     runs-on: macos-15
-    # 区切りごとに単独で動くかを 1 回だけ確かめる。確かめたら外す。
-    strategy:
-      fail-fast: false
-      matrix:
-        app: ["list calendar mail write", list, calendar, mail, write]
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -53,7 +48,7 @@ jobs:
       - name: 動かして連携を確かめる
         if: steps.scope.outputs.app != ''
         env:
-          CLAUDEMAIL_TEST_PARTS: ${{ matrix.app }}
+          CLAUDEMAIL_TEST_PARTS: ${{ steps.scope.outputs.app }}
         run: scripts/check-app.sh
       - name: 更新の仕組みを確かめる
         if: contains(steps.scope.outputs.parts, ' update ')
@@ -61,11 +56,11 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: 画面 ${{ matrix.app }}
+          name: 画面
           path: app/dist/shots
       - uses: actions/upload-artifact@v4
         with:
-          name: ClaudeMail ${{ matrix.app }}
+          name: ClaudeMail
           path: app/dist/ClaudeMail.dmg
       # 手で実行（Run workflow）し、VERSION を上げてあるときだけ、アプリの中の「更新」が見に行く場所に置く。
       - name: 新しい版を置く
