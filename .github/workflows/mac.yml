@@ -28,7 +28,7 @@ jobs:
           fi
           PARTS=$(scripts/scope.sh "$BASE")
           APP=$(tr ' ' '\n' <<<"$PARTS" | grep -xE 'list|calendar|mail|write' | paste -sd ' ' - || true)
-          echo "行う試験：$PARTS（$BASE から）"
+          echo "行う試験：${PARTS:-なし}、前に合格した版：${BASE:-なし}"
           echo "parts= $PARTS " >> "$GITHUB_OUTPUT"
           echo "app=$APP" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@v4
