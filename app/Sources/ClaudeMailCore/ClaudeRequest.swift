@@ -34,8 +34,16 @@ public enum ClaudeRequest: CaseIterable {
 
     /// 拡張機能で読ませるとき。
     /// `wish` は利用者が書いた言葉。最後に置くので、Claude の画面でそのまま書き足せる。
-    public func prompt(handoffID: String, wish: String = "") -> String {
-        "\(instruction(wish: wish.trimmingCharacters(in: .whitespacesAndNewlines)))（受け渡し番号 \(handoffID)）\n" + wishLine(wish)
+    /// `here` なら、下書きは返信欄に入れず、Claude の画面に出してもらう。後から「返信欄に入れて」と頼めば入る。
+    public func prompt(handoffID: String, wish: String = "", here: Bool = false) -> String {
+        var text = instruction(wish: wish.trimmingCharacters(in: .whitespacesAndNewlines))
+        if here, text.contains("返信欄に入れて") {
+            text = text.replacingOccurrences(of: "私が選んだら、返信欄に入れて。", with: "")
+                .replacingOccurrences(of: "下書きを返信欄に入れて", with: "下書きして")
+                .replacingOccurrences(of: "、返信欄に入れて", with: "")
+                + "下書きは返信欄に入れず、この画面に見せて。私が「返信欄に入れて」と言ったときだけ入れて。"
+        }
+        return "\(text)（受け渡し番号 \(handoffID)）\n" + wishLine(wish)
     }
     private func wishLine(_ wish: String) -> String {
         let wish = wish.trimmingCharacters(in: .whitespacesAndNewlines)

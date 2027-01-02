@@ -15,6 +15,8 @@ enum SelfTest {
     static var spots: [String: CGRect] = [:]
     /// 一覧の行が、いま画面に出している状態（選んだ色、未読）。
     static var rows: [String: [Bool]] = [:]
+    /// Claude に渡した指示。
+    static var asked: [String] = []
 
     /// 行う区切り（scripts/scope.sh）。指定がなければ全部。
     private static func on(_ part: String) -> Bool {
@@ -401,8 +403,20 @@ enum SelfTest {
                 model.select(wallpaper)
                 await until { model.selected?.id == wallpaper }
                 _ = model.handOff(wallpaper, id: "TESTTEST")
+                // 拡張機能がまだ動いていなければ、下書きの表示先は選べない。動いたら選べる。
+                precondition(!model.canFill)
+                await pause(1)
+                shoot("place-off")
                 mark("ready")
-                await until { model.outgoing[wallpaper] != nil }
+                await until { model.outgoing[wallpaper] != nil && model.canFill }
+                model.draftInClaude = true
+                await pause(1)
+                shoot("place-claude")
+                model.draftInClaude = false
+                // 下書きが入った後に直しを頼むと、2 回目でも、指示の入った Claude が開く。
+                model.ask(.rewrite, wish: "短く", about: wallpaper)
+                precondition(asked.last?.contains("返信欄に入れて") == true && asked.last?.hasSuffix("直したい点：短く") == true, "直しが渡っていない：\(asked)")
+                precondition(model.continuedAsk?.key == wallpaper)
                 await pause(1)
                 shoot("draft")
                 // 人が 1 行を打ち直したのと同じ操作をする。

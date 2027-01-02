@@ -107,6 +107,15 @@ final class RequestTests: XCTestCase {
     func testWish() {
         XCTAssertEqual(ClaudeRequest.reply.prompt(handoffID: "X", wish: " 22日で\n").components(separatedBy: "\n").last, "伝えたいこと：22日で")
         XCTAssertTrue(ClaudeRequest.rewrite.prompt(handoffID: "X").hasSuffix("直したい点："))
+        // 下書きを Claude の画面に出すとき。下書きに関わらない頼み方は変わらない。
+        for request in [ClaudeRequest.reply, .rewrite, .free, .compose] {
+            for wish in ["", "短く"] {
+                let here = request.prompt(handoffID: "X", wish: wish, here: true)
+                XCTAssertTrue(here.contains("この画面に見せて") && here.contains("受け渡し番号 X"), here)
+                XCTAssertEqual(here.components(separatedBy: "返信欄に入れて").count, 2, here)
+            }
+        }
+        for request in [ClaudeRequest.schedule, .check, .memo] { XCTAssertEqual(request.prompt(handoffID: "X", here: true), request.prompt(handoffID: "X")) }
         for request in ClaudeRequest.allCases {
             let inline = request.inlinePrompt(thread: thread, draft: "今の文", wish: "短く").text
             XCTAssertFalse(inline.contains("ClaudeMail"), inline)

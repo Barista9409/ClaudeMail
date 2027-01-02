@@ -114,6 +114,10 @@ final class AppModel: ObservableObject {
     @Published var pending: [ThreadKey: String] = [:]
     @Published var activity: [ThreadKey: String] = [:]
     @Published var knowledgeFile: URL { didSet { UserDefaults.standard.set(knowledgeFile.path, forKey: "knowledgeFile") } }
+    /// 下書きを、返信欄に入れてもらう代わりに、Claude の画面に出してもらう。
+    @Published var draftInClaude = UserDefaults.standard.bool(forKey: "draftInClaude") { didSet { UserDefaults.standard.set(draftInClaude, forKey: "draftInClaude") } }
+    /// 返信欄に入れてもらえるか。できなければ、下書きは Claude の画面に出る。
+    var canFill: Bool { !alwaysInline && Self.extensionSeen != nil }
     @Published var alwaysInline: Bool { didSet { UserDefaults.standard.set(alwaysInline, forKey: "alwaysInline") } }
     fileprivate(set) var handoffs = Handoffs()
     /// Claude に頼んだときの返信欄の文。そのままなら、確認せずに置き換えてよい。
@@ -1281,43 +1285,40 @@ final class AppModel: ObservableObject {
         claudeFocus = Focus(key: key, count: claudeFocus.count + 1)
     }
 
-    /// 続きで頼んだ内容。新しいチャットで頼み直すときに使う。
+    /// さっきのチャットでも頼める内容。
     @Published private(set) var continuedAsk: (key: ThreadKey, request: ClaudeRequest, wish: String)?
 
-    func askAnew() {
-        guard let last = continuedAsk else { return }
-        ask(last.request, wish: last.wish, about: last.key, anew: true)
+    /// 既存のチャットに指示を入れて開くリンクはないので、コピーして Claude を前に出す。
+    func askInSameChat() {
+        guard let last = continuedAsk, let claude = Self.claudeApp, let id = handoffs.continued(last.key) else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(last.request.prompt(handoffID: id, wish: last.wish, here: draftInClaude), forType: .string)
+        activity[last.key] = "コピーしました。さっきのチャットで ⌘V、Enter を押してください"
+        NSWorkspace.shared.openApplication(at: claude, configuration: NSWorkspace.OpenConfiguration())
     }
 
-    func ask(_ request: ClaudeRequest, wish: String = "", about key: ThreadKey? = nil, anew: Bool = false) {
+    /// 指示を入れた新しいチャットを開く。2 回目からも同じ。拡張機能が今の返信の文も読むので、チャットが変わっても直せる。
+    func ask(_ request: ClaudeRequest, wish: String = "", about key: ThreadKey? = nil) {
         guard let key = key ?? current, let thread = handedThread(key) else { return }
-        guard let claude = Self.claudeApp else {
+        guard Self.claudeApp != nil || SelfTest.isOn else {
             notice = Notice(title: "Claude Desktop が見つかりません", detail: "claude.com/download から Mac 版を入れて、ログインしてください。")
             return
         }
-        let draft = outgoing[key]?.draft.plain ?? ""
         askedText[key] = outgoing[key]?.draft.text ?? ""
         continuedAsk = nil
-        // 特定のチャットに指示を入れて開くリンクはないので、コピーして Claude を前に出す。
-        if !anew, !alwaysInline, Self.extensionSeen != nil, let id = handoffs.continued(key) {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(request.prompt(handoffID: id, wish: wish), forType: .string)
-            continuedAsk = (key, request, wish)
-            activity[key] = "コピーしました。さっきのチャットで ⌘V、Enter を押してください"
-            NSWorkspace.shared.openApplication(at: claude, configuration: NSWorkspace.OpenConfiguration())
-            return
-        }
         let prompt: String
-        if alwaysInline || Self.extensionSeen == nil {
-            let inline = request.inlinePrompt(thread: thread, draft: draft, wish: wish)
+        if !canFill {
+            let inline = request.inlinePrompt(thread: thread, draft: outgoing[key]?.draft.plain ?? "", wish: wish)
             prompt = inline.text
             activity[key] = inline.truncated
                 ? "長いため、古い部分を省いて渡しました。Claude で Enter を押してください" : "Claude で Enter を押してください。答えはコピーして返信欄に貼れます"
         } else {
-            prompt = request.prompt(handoffID: handOff(key), wish: wish)
-            activity[key] = "Claude で Enter を押してください"
+            if handoffs.continued(key) != nil { continuedAsk = (key, request, wish) }
+            prompt = request.prompt(handoffID: handOff(key), wish: wish, here: draftInClaude)
+            activity[key] = request == .rewrite && !draftInClaude ? "Claude で Enter を押すと、直した文がここに入ります" : "Claude で Enter を押してください"
         }
-        NSWorkspace.shared.open(ClaudeRequest.link(prompt: prompt))
+        let link = ClaudeRequest.link(prompt: prompt)
+        if SelfTest.isOn { SelfTest.asked.append(prompt) } else { NSWorkspace.shared.open(link) }
     }
 
     /// Claude に渡す内容。新しいメールには、元になるやり取りがない。

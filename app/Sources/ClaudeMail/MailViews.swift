@@ -806,6 +806,7 @@ struct ClaudeBar: View {
     var key: ThreadKey
     var writing = false
     @State private var wish = ""
+    @State private var canFill = false
     @FocusState private var focused: Bool
 
     private var text: String { model.outgoing[key]?.draft.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" }
@@ -861,20 +862,42 @@ struct ClaudeBar: View {
     private static let fixes = ["短く", "丁寧に", "やわらかく", "誤字を直す"]
 
     @ViewBuilder private var status: some View {
-        HStack(spacing: 8) {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) { notes; Spacer(minLength: 12); place }
+            VStack(alignment: .leading, spacing: 6) { HStack(spacing: 8) { notes }; place }
+        }
+        .font(.system(size: 12))
+        // Claude で拡張機能を入れて戻ってきたら、すぐ選べるようにする。
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in canFill = model.canFill }
+        .onChange(of: [model.canFill], initial: true) { canFill = model.canFill }
+    }
+
+    /// 下書きをどちらに出すか。拡張機能が動くまでは Claude にしか出せないので、選べない。
+    private var place: some View {
+        HStack(spacing: 6) {
+            Text("下書きの表示先").foregroundStyle(Theme.sub).fixedSize()
+            Picker("下書きの表示先", selection: Binding(get: { !canFill || model.draftInClaude }, set: { model.draftInClaude = $0 })) {
+                Text("Claude").tag(true)
+                Text("ClaudeMail").tag(false)
+            }
+            .pickerStyle(.segmented).labelsHidden().controlSize(.small).fixedSize().disabled(!canFill)
+        }
+        .help(canFill ? "返信の下書きを、Claude の画面に出すか、ClaudeMail の返信欄に入れるか"
+              : model.alwaysInline ? "設定で、拡張機能を使わないようにしています" : "拡張機能を入れると選べます")
+    }
+
+    @ViewBuilder private var notes: some View {
             if let activity = model.activity[key] {
                 Text(activity).foregroundStyle(Theme.ink)
             } else if !writing {
                 Text("Claude で Enter を押すまで、内容は渡りません").foregroundStyle(Theme.sub)
             }
             if model.continuedAsk?.key == key {
-                Button("新しいチャットで頼む") { model.askAnew() }.buttonStyle(.plain).foregroundStyle(Theme.accent)
+                Button("さっきのチャットで頼む") { model.askInSameChat() }.buttonStyle(.plain).foregroundStyle(Theme.accent)
             }
             if AppModel.extensionSeen == nil, !model.alwaysInline, AppModel.claudeApp != nil, !writing || model.activity[key] != nil {
                 Button("拡張機能を入れて、下書きを返信欄に入れてもらう") { model.installExtension() }.buttonStyle(.plain).foregroundStyle(Theme.accent)
             }
-        }
-        .font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
     }
 
     private var blank: Bool { wish.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
