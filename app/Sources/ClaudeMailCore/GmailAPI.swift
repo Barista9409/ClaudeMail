@@ -211,10 +211,14 @@ public struct GmailAPI: Sendable {
 
     /// 下書きを保存し、下書きの番号を返す。
     public func saveDraft(_ mime: Data, thread: String?, id: String?) async throws -> String {
-        struct Reply: Decodable { var id: String }
+        try await storeDraft(mime, thread: thread, id: id).id
+    }
+    /// 保存して、下書きの番号と、その中のメールの番号を返す。
+    public func storeDraft(_ mime: Data, thread: String?, id: String?) async throws -> (id: String, message: String?) {
+        struct Reply: Decodable { struct Message: Decodable { var id: String }; var id: String; var message: Message? }
         let data = try await upload(id == nil ? "POST" : "PUT", "drafts" + (id.map { "/\($0)" } ?? ""), mime, thread: thread, wrap: true)
         guard let reply = try? JSONDecoder().decode(Reply.self, from: data) else { throw GoogleError("下書きを保存できませんでした。") }
-        return reply.id
+        return (reply.id, reply.message?.id)
     }
     public func deleteDraft(_ id: String) async throws { try await session.request("DELETE", url("drafts/\(id)")) }
     public func send(_ mime: Data, thread: String?) async throws { _ = try await upload("POST", "messages/send", mime, thread: thread, wrap: false) }

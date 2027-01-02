@@ -107,6 +107,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var sending: [ThreadKey: Outgoing] = [:]
     @Published private(set) var saved: [ThreadKey: String] = [:]
     var draftIDs: [ThreadKey: String] = [:]
+    /// 下書きの番号ごとの、これまでのメールの番号。保存し直すと、メールだけでなくやり取りの番号も変わることがあり、一覧の古い行と結び付けるのに使う。
+    private(set) var draftPast: [String: Set<String>] = [:]
     /// 片づける候補。確かめている間は nil。
     @Published var leftDrafts: [LeftDraft]?
     @Published var sweepOpen = false
@@ -1161,6 +1163,7 @@ final class AppModel: ObservableObject {
                 outgoing[thread.id] = mail
                 sign(thread.id)
                 draftIDs[thread.id] = id
+                draftPast[id, default: []].insert(message.id)
                 composing.insert(thread.id)
                 focusWriting(thread.id)
             } catch { fail("下書きを開けませんでした", error) }
@@ -1223,11 +1226,13 @@ final class AppModel: ObservableObject {
                 } else {
                     let mime = await mail.mime(senderName: sender(mail.account).name, final: false)
                     guard turn == turns[key] else { return }
-                    let old = draftIDs[key], id: String
-                    do { id = try await api.saveDraft(mime, thread: mail.threadID, id: old) } catch let e as GoogleError where e.kind == .notFound && old != nil {
+                    let old = draftIDs[key], kept: (id: String, message: String?)
+                    do { kept = try await api.storeDraft(mime, thread: mail.threadID, id: old) } catch let e as GoogleError where e.kind == .notFound && old != nil {
                         guard turn == turns[key] else { return }
-                        id = try await api.saveDraft(mime, thread: mail.threadID, id: nil)
+                        kept = try await api.storeDraft(mime, thread: mail.threadID, id: nil)
                     }
+                    let id = kept.id
+                    if let message = kept.message { draftPast[id, default: []].insert(message) }
                     // 保存の途中で送り主が変わった。前のアカウントに残さない。
                     guard turn == turns[key] else { try? await api.deleteDraft(id); return }
                     draftIDs[key] = id

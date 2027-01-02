@@ -126,16 +126,17 @@ extension AppModel {
         mark(drafts, trashed: true)
         let accounts = Set(drafts.map(\.thread.account))
         let work = Task { () -> [(thread: ThreadKey, message: String)] in
-            var now: [(key: ThreadKey, account: String, id: String, thread: String)] = []
+            var now: [(key: ThreadKey, account: String, id: String, thread: String, past: Set<String>)] = []
             for (key, id) in open {
                 let account = key.account.isEmpty ? outgoing[key]?.account ?? "" : key.account
                 guard accounts.contains(account) else { continue }
                 await saveTasks[key]?.value
-                if let place = try await gmail(account).draftPlace(id) { now.append((key, account, place.id, place.threadId)) }
+                if let place = try await gmail(account).draftPlace(id) { now.append((key, account, place.id, place.threadId, draftPast[id] ?? [])) }
             }
             var real: [(thread: ThreadKey, message: String)] = []
             for d in drafts {
                 let mine = now.first { $0.account == d.thread.account && $0.id == d.message }
+                    ?? now.first { $0.account == d.thread.account && $0.past.contains(d.message) }
                     ?? now.first { n in n.account == d.thread.account && n.thread == d.thread.id && !drafts.contains { $0.message == n.id } && drafts.filter { $0.thread == d.thread }.count == 1 }
                 real.append((d.thread, mine?.id ?? d.message))
                 // 新規メールを捨てたら、書く画面にも残さない。
