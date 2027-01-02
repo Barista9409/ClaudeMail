@@ -386,6 +386,12 @@ final class AppModel: ObservableObject {
         } catch { fail("名前を変えられませんでした", error) }
     }
 
+    /// 並び順を 1 つ前か後ろへ。アカウントが並ぶ所は、すべてこの順になる。
+    func stepAccount(_ email: String, _ by: Int) {
+        guard let i = accounts.firstIndex(where: { $0.email == email }), accounts.indices.contains(i + by) else { return }
+        do { try save { $0.accounts.swapAt(i, i + by) } } catch { fail("順番を変えられませんでした", error) }
+    }
+
     func removeAccount(_ email: String) {
         do { try save { $0.accounts.removeAll { $0.email == email } } } catch { return fail("外せませんでした", error) }
         sessions[email] = nil

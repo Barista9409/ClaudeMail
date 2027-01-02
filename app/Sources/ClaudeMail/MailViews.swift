@@ -383,7 +383,12 @@ private struct ThreadList: View {
         ScrollView(.horizontal) {
             HStack(spacing: 6) {
                 chip("すべて", nil)
-                ForEach(model.accounts) { chip($0.label, $0) }
+                ForEach(model.accounts) { a in
+                    chip(a.label, a).contextMenu {
+                        Button("左へ移動") { model.stepAccount(a.email, -1) }.disabled(model.accounts.first?.email == a.email)
+                        Button("右へ移動") { model.stepAccount(a.email, 1) }.disabled(model.accounts.last?.email == a.email)
+                    }
+                }
             }
             .padding(.horizontal, 14)
         }

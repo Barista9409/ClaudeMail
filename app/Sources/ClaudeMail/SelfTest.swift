@@ -68,6 +68,16 @@ enum SelfTest {
             let wallpaper = ThreadKey(account: "hana@example.com", id: "wallpaper")
             await until { model.allThreads.count >= 6 }
             if on("list") {
+                // アカウントの順番を入れ替えて、元に戻す。端からは動かない。
+                let order = model.accounts.map(\.email)
+                model.stepAccount(order[0], -1)
+                precondition(model.accounts.map(\.email) == order)
+                model.stepAccount(order[0], 1)
+                precondition(model.accounts.map(\.email) == [order[1], order[0]] + order.dropFirst(2))
+                await pause(1)
+                shoot("account-order")
+                model.stepAccount(order[0], -1)
+                precondition(model.accounts.map(\.email) == order)
                 // 受信トレイを 4 つに分ける。
                 @MainActor func names(_ g: MailGroup) -> Set<String> { Set(model.sections.first { $0.group == g }!.threads.map(\.threadID)) }
                 await until { names(.reply) == ["wallpaper", "meeting", "expense"] && names(.check).isEmpty && names(.notice) == ["news", "trip"] && names(.broadcast) == ["sale"] }
@@ -177,7 +187,7 @@ enum SelfTest {
                 precondition(spots["card:log0-1"] == nil && spots["card:log0-5"] == nil, "前のメールがまとまっていない")
                 await pause(1)
                 shoot("folded")
-                await drag("fold", from: "fold", to: "fold", press: CGSize(width: 200, height: 18))
+                await drag("fold", from: "fold", to: "fold", press: CGSize(width: 500, height: 18))
                 await until { (1...5).allSatisfy { spots["card:log0-\($0)"] != nil } }
                 await pause(1)
                 shoot("unfolded")

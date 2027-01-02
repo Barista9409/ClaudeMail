@@ -89,6 +89,12 @@ private struct AccountRow: View {
     @State private var label = ""
     var body: some View {
         HStack(spacing: 12) {
+            if model.accounts.count > 1 {
+                VStack(spacing: 0) {
+                    IconButton(title: "「\(account.label)」を上へ", icon: "chevron.up") { model.stepAccount(account.email, -1) }.disabled(model.accounts.first?.email == account.email)
+                    IconButton(title: "「\(account.label)」を下へ", icon: "chevron.down") { model.stepAccount(account.email, 1) }.disabled(model.accounts.last?.email == account.email)
+                }
+            }
             AccountDot(account: account, size: 14)
             VStack(alignment: .leading, spacing: 3) {
                 TextField("呼び名", text: $label).textFieldStyle(.roundedBorder).frame(width: 220).onSubmit { model.rename(account.email, to: label) }

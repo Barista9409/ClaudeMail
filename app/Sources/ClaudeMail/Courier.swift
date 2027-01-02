@@ -28,14 +28,14 @@ enum Courier {
     }
 
     /// `alone` なら、部品を 1 つのアプリとして開く。許可が ClaudeMail ではなく部品に付く。
-    static func run(_ mode: String, token: String = "", prompt: String = "", alone: Bool = !SelfTest.isOn) async -> Outcome {
+    static func run(_ mode: String, token: String = "", prompt: String = "", alone: Bool? = nil) async -> Outcome {
         let file = AppModel.folderURL.appendingPathComponent("ask-\(UUID().uuidString).json"), result = URL(fileURLWithPath: file.path + ".result")
         defer { for f in [file, result] { try? FileManager.default.removeItem(at: f) } }
         do {
             let app = try installed()
             let body = try JSONSerialization.data(withJSONObject: ["mode": mode, "token": token, "prompt": prompt, "test": SelfTest.isOn])
             guard FileManager.default.createFile(atPath: file.path, contents: body, attributes: [.posixPermissions: 0o600]) else { return .failed }
-            if alone {
+            if alone ?? !SelfTest.isOn {
                 let how = NSWorkspace.OpenConfiguration()
                 (how.arguments, how.activates, how.createsNewApplicationInstance, how.addsToRecentItems) = ([file.path], false, true, false)
                 _ = try await NSWorkspace.shared.openApplication(at: app, configuration: how)
