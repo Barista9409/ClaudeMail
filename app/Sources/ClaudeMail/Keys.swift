@@ -1,4 +1,5 @@
 import AppKit
+import WebKit
 
 /// 文字を打っていないときに効く、1 文字のキー操作。Gmail と同じにしてある。
 @MainActor
@@ -17,6 +18,7 @@ enum Keys {
     ⌘⇧R　Claude に返信案を頼む
     ⌘↩　送信　　⌘B　太字　　⌘K　リンク
     ⌘P　印刷　　⌃⌘S　左の欄を隠す・出す
+    ⌘A　一覧のメールをすべて選ぶ（本文を押した後は、本文の文字）
     Shift や ⌘ を押しながらクリック　まとめて選ぶ
     ダブルクリック　新しいウインドウで開く
     カレンダー　D・W・M　日・週・月　　T　今日　　J K　次・前　　C　予定を追加
@@ -41,6 +43,7 @@ enum Keys {
         let letter = event.charactersIgnoringModifiers?.lowercased() ?? ""
         if flags == .command, letter == "z", !event.modifierFlags.contains(.shift), let out = model.outbox, out.button != nil { out.action(); return true }
         if flags == .command, letter == "z", !event.modifierFlags.contains(.shift), let undo = model.lastUndo { undo(); model.toast = nil; return true }
+        if flags == .command, letter == "a", !event.modifierFlags.contains(.shift), alone == nil, !inBody(window) { model.pickAll(); return true }
         guard flags.isEmpty else { return false }
         let targets = alone.map { [$0] } ?? model.targets
         // 書いている途中は、打ち間違いで片づけない。
@@ -63,6 +66,13 @@ enum Keys {
         default: return false
         }
         return true
+    }
+
+    /// メールの本文を押した後か。
+    private static func inBody(_ window: NSWindow) -> Bool {
+        var view = window.firstResponder as? NSView
+        while let v = view { if v is WKWebView { return true }; view = v.superview }
+        return false
     }
 
     private static func calendar(_ event: NSEvent, _ calendar: CalendarModel) -> Bool {

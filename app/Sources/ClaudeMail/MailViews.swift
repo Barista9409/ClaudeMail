@@ -211,6 +211,7 @@ private struct Sidebar: View {
             .accessibilityAddTraits(model.folder == f ? .isSelected : [])
             .contextMenu {
                 if f != .system("DRAFT") { Button("すべて既読にする…") { model.askReadAll(f) }.disabled(!model.canReadAll(f)) }
+                if f == .system("SPAM") { Button("すべてゴミ箱に移動…") { model.askTrashSpam() }.disabled(model.clearing != nil) }
                 if case .label(let account, let id, let name) = f { Button("名前を変える…") { model.renameLabel(id, name, account) } }
                 if !all.isEmpty { Divider(); SideMenu(key: f.sideKey, all: all) }
             }

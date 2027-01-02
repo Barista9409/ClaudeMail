@@ -51,12 +51,16 @@ public struct GmailAPI: Sendable {
 
     /// 未読のメールの番号を、500 通ずつ。
     public func unread(_ folder: Folder, page: String?) async throws -> (found: [(id: String, thread: String)], next: String?) {
+        try await messages(folder, labels: ["UNREAD"], page: page)
+    }
+    /// その場所にあるメールの番号を、500 通ずつ。`labels` を渡すと、それも付いたものだけ。
+    public func messages(_ folder: Folder, labels: [String] = [], page: String?) async throws -> (found: [(id: String, thread: String)], next: String?) {
         struct Reply: Decodable {
             struct Item: Decodable { var id: String; var threadId: String }
             var messages: [Item]?
             var nextPageToken: String?
         }
-        var q = [("maxResults", "500"), ("labelIds", "UNREAD")] + Self.place(folder, query: "")
+        var q = [("maxResults", "500")] + labels.map { ("labelIds", $0) } + Self.place(folder, query: "")
         if let page { q.append(("pageToken", page)) }
         let reply = try await session.json(Reply.self, url("messages", q))
         return ((reply.messages ?? []).map { ($0.id, $0.threadId) }, reply.nextPageToken)

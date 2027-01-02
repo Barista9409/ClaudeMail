@@ -163,6 +163,9 @@ final class GoogleTests: XCTestCase {
         XCTAssertEqual(before["#all"], 1)
         XCTAssertEqual(before["#archive"], 0)
 
+        let junk = try await gmail.messages(.system("SPAM"), page: nil)
+        XCTAssertEqual(junk.found.map(\.thread), ["spam"])
+        XCTAssertNil(junk.next)
         let inbox = try await gmail.unread(.system("INBOX"), page: nil)
         XCTAssertEqual(inbox.found.map(\.thread), ["wallpaper"])
         XCTAssertNil(inbox.next)

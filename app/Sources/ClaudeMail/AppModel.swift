@@ -89,7 +89,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var lists: [String: List] = [:]
     /// 続きの読み込みに失敗した。自動では繰り返さない。
     @Published private(set) var moreFailed = false
-    /// すべて既読にしている途中のフォルダー。
+    /// すべて既読にしている途中か、すべてゴミ箱へ移している途中のフォルダー。
     @Published var clearing: Folder?
     @Published private(set) var labels: [String: [MailLabel]] = [:] {
         didSet {
@@ -752,6 +752,18 @@ final class AppModel: ObservableObject {
         else { unselect() }
     }
 
+    /// 一覧に出ているメールを全部選ぶ。たたんだグループの中と、まだ読み込んでいない分は入らない。
+    func pickAll() {
+        let ids = visibleThreads.map(\.id)
+        guard ids.count > 1 else { if let one = ids.first { select(one) }; return }
+        // 読んでいる途中のメールが後から届いて、既読になるのを防ぐ。
+        opening?.cancel()
+        newKey = nil
+        anchor = ids[0]
+        picked = Set(ids)
+        if hasMore { toast = Toast(text: "読み込んだ \(ids.count) 件を選びました。下まで送ると、続きが出ます") }
+    }
+
     /// 一覧で色を付けるか。
     func isSelected(_ key: ThreadKey) -> Bool { newKey == nil && (picked.isEmpty ? selectedID == key : picked.contains(key)) }
 
@@ -982,6 +994,66 @@ final class AppModel: ObservableObject {
                 putBack()
                 undone(jobs.map(\.key), "移せませんでした", error)
             }
+        }
+    }
+
+    func askTrashSpam() {
+        guard clearing == nil else { return }
+        let names = spamOwners.map { label($0) }.joined(separator: "、")
+        guard Ask.sure("迷惑メールをすべてゴミ箱に移動しますか？", "まだ一覧に出ていない古いメールも移動します。\n対象：\(names)", button: "すべてゴミ箱に移動") else { return }
+        trashSpam()
+    }
+    private var spamOwners: [String] { accounts.map(\.email).filter { filter == nil || $0 == filter } }
+
+    /// 迷惑メールを、一覧に出ていない分も含めて、ゴミ箱へ移す。
+    func trashSpam() {
+        guard clearing == nil else { return }
+        let spam = Folder.system("SPAM"), owners = spamOwners
+        clearing = spam
+        Task {
+            defer { clearing = nil }
+            var done: [(key: ThreadKey, change: LabelChange)] = []
+            for email in owners {
+                var jobs: [(key: ThreadKey, change: LabelChange)] = []
+                do {
+                    let api = try gmail(email)
+                    var ids: [String] = [], page: String?
+                    repeat {
+                        let part = try await api.messages(spam, page: page)
+                        ids += part.found.map(\.thread)
+                        page = part.next
+                    } while page != nil
+                    var seen: Set<String> = []
+                    jobs = ids.filter { seen.insert($0).inserted }.map { id in
+                        let key = ThreadKey(account: email, id: id)
+                        return (key, LabelChange(to: .trash, from: spam, labels: (thread(key)?.labels ?? []).union(["SPAM"])))
+                    }
+                    guard !jobs.isEmpty else { continue }
+                    leave(jobs, openNext: false)
+                    try await carry(jobs)
+                    done += jobs
+                } catch {
+                    if jobs.isEmpty { fail("迷惑メールを移せませんでした", error) } else { undone(jobs.map(\.key), "移せなかった迷惑メールがあります", error) }
+                }
+            }
+            guard !done.isEmpty else {
+                if notice == nil { toast = Toast(text: "迷惑メールはありません") }
+                return
+            }
+            let moved = done
+            let undo = { [weak self] in
+                guard let self else { return }
+                self.lastUndo = nil
+                for job in moved { self.apply(job.key, add: job.change.remove, remove: job.change.add) }
+                Set(moved.map(\.key.account)).forEach(self.publish)
+                Task {
+                    do { try await self.carry(moved.map { ($0.key, $0.change.reversed) }) } catch { self.undone(moved.map(\.key), "元に戻せませんでした", error) }
+                    self.refresh(quiet: true)
+                }
+                return
+            }
+            lastUndo = undo
+            toast = Toast(text: "迷惑メール \(moved.count) 件をゴミ箱に移しました", button: "元に戻す", action: undo)
         }
     }
 

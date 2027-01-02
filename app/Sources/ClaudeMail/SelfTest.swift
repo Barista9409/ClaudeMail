@@ -214,6 +214,47 @@ enum SelfTest {
                 precondition(model.visibleThreads.contains { $0.id == starred }, "スターを付け直しても、一覧に戻らない")
                 model.open(box)
                 await until { model.visibleThreads.contains { $0.threadID == "meeting" } }
+                // ⌘A で、一覧に出ているメールを全部選ぶ。開いていないので、既読にはならない。検索の欄では、文字の全選択のまま。
+                model.select(wallpaper)
+                await until { model.selected?.id == wallpaper }
+                main?.makeKeyAndOrderFront(nil)
+                main?.makeFirstResponder(nil)
+                await pause(1)
+                pressAll()
+                await until { Set(model.targets) == Set(model.visibleThreads.map(\.id)) && model.targets.count > 2 }
+                await until { model.visibleThreads.allSatisfy { rows[$0.threadID]?[0] != false } }
+                precondition(rows["meeting"]?[1] == true, "選んだだけで既読になった")
+                await pause(1)
+                shoot("pick-all")
+                model.select(wallpaper)
+                await until { model.selected?.id == wallpaper && model.picked.isEmpty }
+                model.focusSearch()
+                await until { main?.firstResponder is NSText }
+                pressAll()
+                await pause(1)
+                precondition(model.picked.isEmpty, "検索の欄で ⌘A を押したら、メールが選ばれた")
+                main?.makeFirstResponder(nil)
+                // 迷惑メールを、一覧を開かないまま全部ゴミ箱へ移し、元に戻す。
+                let junk = ThreadKey(account: "hana@example.com", id: "spam")
+                model.trashSpam()
+                await until { model.clearing == nil && model.toast?.text == "迷惑メール 1 件をゴミ箱に移しました" }
+                model.open(.system("TRASH"))
+                await until { !model.loading && model.visibleThreads.contains { $0.id == junk } }
+                precondition(model.thread(junk)?.labels.contains("SPAM") == false)
+                model.lastUndo?()
+                await until { !model.visibleThreads.contains { $0.id == junk } }
+                await pause(2)
+                model.open(.system("SPAM"))
+                await until { !model.loading && model.visibleThreads.map(\.id) == [junk] }
+                precondition(model.thread(junk)?.labels.contains("TRASH") == false)
+                // 一覧を開いているときは、行がすぐ消える。
+                model.trashSpam()
+                await until { model.clearing == nil && model.visibleThreads.isEmpty && model.lastUndo != nil }
+                model.lastUndo?()
+                await until { model.visibleThreads.map(\.id) == [junk] }
+                await pause(2)
+                model.open(box)
+                await until { model.visibleThreads.contains { $0.threadID == "meeting" } }
                 // 左の欄：開いている項目を隠すと受信トレイに戻る。順番も変わり、覚える。
                 let all = AppModel.mainKeys
                 model.open(.system("SENT"))
@@ -643,6 +684,12 @@ enum SelfTest {
             FileHandle.standardError.write(Data("更新の失敗：\(updater.problem ?? "")\n".utf8))
             exit(4)
         }
+    }
+
+    /// ⌘A を押す。
+    private static func pressAll() {
+        guard let window = main, let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, characters: "a", charactersIgnoringModifiers: "a", isARepeat: false, keyCode: 0) else { return }
+        NSApp.postEvent(key, atStart: false)
     }
 
     private static func drag(_ name: String, from: String, to: String, down hours: CGFloat = 0, start: CGFloat = 0, scroll: Bool = false, press: CGSize? = nil) async {
