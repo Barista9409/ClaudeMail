@@ -13,6 +13,8 @@ enum SelfTest {
 
     /// 試験でつかむ場所。窓の左上からの位置。
     static var spots: [String: CGRect] = [:]
+    /// 一覧の行が、いま画面に出している状態（選んだ色、未読）。
+    static var rows: [String: [Bool]] = [:]
 
     static func prepare(_ model: AppModel) {
         guard folder != nil else { return }
@@ -81,6 +83,7 @@ enum SelfTest {
             await until { names(.notice) == ["news", "trip"] }
             model.select(wallpaper)
             await until { model.selected?.id == wallpaper && model.selected?.unread == false }
+            await until { rows["wallpaper"] == [true, false] && rows["news"]?[0] == false }
             await pause(1)
             shoot("read")
 
@@ -103,6 +106,7 @@ enum SelfTest {
             precondition(model.thread(trip)?.labels.contains("Label_1") == false)
             // 2 件をまとめてアーカイブし、アーカイブの一覧に出るのを見て、元に戻す。
             model.click(trip, .command)
+            await until { rows["wallpaper"]?[0] == true && rows["trip"]?[0] == true && rows["news"]?[0] == false }
             await pause(1)
             shoot("bulk")
             model.move(model.targets, to: .archive)

@@ -361,7 +361,7 @@ private struct ThreadList: View {
     }
 
     private func row(_ t: MailThread) -> some View {
-        ThreadRow(thread: t, selected: model.newKey == nil && (model.selectedID == t.id && model.picked.isEmpty || model.picked.contains(t.id)))
+        ThreadRow(given: t)
     }
 
     /// どのアカウントのメールを並べるか。
@@ -441,11 +441,13 @@ private struct GroupDrop: ViewModifier {
 
 private struct ThreadRow: View {
     @EnvironmentObject var model: AppModel
-    var thread: MailThread
-    var selected: Bool
+    /// 一覧から渡された中身。いちばん上の行では古いまま残ることがあるので、描くときに最新を引き直す。
+    var given: MailThread
     @State private var hovering = false
 
     var body: some View {
+        let thread = model.thread(given.id) ?? given
+        let selected = model.isSelected(given.id)
         HStack(alignment: .top, spacing: 10) {
             AccountDot(account: model.account(thread.account), size: 8).padding(.top, 5)
             VStack(alignment: .leading, spacing: 3) {
@@ -484,16 +486,17 @@ private struct ThreadRow: View {
             Label(count > 1 ? "\(count) 件のメール" : thread.subject, systemImage: "envelope").font(.system(size: 13)).lineLimit(1)
                 .foregroundStyle(Theme.ink).padding(.horizontal, 12).frame(maxWidth: 260).frame(height: 34).background(Theme.marker, in: RoundedRectangle(cornerRadius: 8))
         }
-        .overlay(alignment: .bottomTrailing) { if hovering { quick } }
+        .overlay(alignment: .bottomTrailing) { if hovering { quick(thread) } }
         .onHover { hovering = $0 }
         .contextMenu { ThreadMenu(keys: model.targets(from: thread.id)) }
         .testSpot("row:\(thread.threadID)")
+        .onChange(of: [selected, thread.unread], initial: true) { if SelfTest.isOn { SelfTest.rows[thread.threadID] = [selected, thread.unread] } }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
     }
 
     /// 開かずに片づけるためのボタン。
-    private var quick: some View {
+    private func quick(_ thread: MailThread) -> some View {
         HStack(spacing: 0) {
             if thread.labels.contains("INBOX") { IconButton(title: "アーカイブ", icon: "archivebox") { model.move([thread.id], to: .archive) } }
             if !thread.labels.contains("TRASH") { IconButton(title: "ゴミ箱に入れる", icon: "trash") { model.move([thread.id], to: .trash) } }

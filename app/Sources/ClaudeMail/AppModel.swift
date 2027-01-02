@@ -672,6 +672,9 @@ final class AppModel: ObservableObject {
         else { unselect() }
     }
 
+    /// 一覧で色を付けるか。
+    func isSelected(_ key: ThreadKey) -> Bool { newKey == nil && (picked.isEmpty ? selectedID == key : picked.contains(key)) }
+
     /// 操作の相手。まとめて選んでいればその全部、そうでなければ開いている 1 件。
     var targets: [ThreadKey] {
         if picked.isEmpty { return newKey == nil ? [selectedID].compactMap { $0 } : [] }
