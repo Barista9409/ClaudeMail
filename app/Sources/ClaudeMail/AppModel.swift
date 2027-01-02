@@ -51,6 +51,8 @@ final class AppModel: ObservableObject {
     private var recounting: [String: Set<String>] = [:]
     /// 起動してから、ラベルをすべて数えたアカウント。
     private var counted: Set<String> = []
+    /// 一覧を Gmail と照らし合わせた時刻。
+    private var verified: [String: Date] = [:]
     private var opening: Task<Void, Never>?
     /// 開けなかったメールと、その理由。
     @Published private(set) var unopened: [ThreadKey: String] = [:]
@@ -380,6 +382,7 @@ final class AppModel: ObservableObject {
         stores[email] = nil
         unsaved.remove(email)
         counted.remove(email)
+        verified = verified.filter { !$0.key.hasPrefix(email + "/") }
         cache.remove(email)
         labels[email] = nil
         errors[email] = nil
@@ -536,6 +539,7 @@ final class AppModel: ObservableObject {
                 if !first || stores[email]?.history == nil { try await sync(email) }
                 if first || thorough || stores[email]?.needsList(folder) == true { try await loadTop(email, folder) }
                 if first { try await sync(email) }
+                await verify(email, folder, now: thorough)
             } else {
                 let changed = try await sync(email)
                 if changed || thorough || lists[email] == nil {
@@ -556,6 +560,28 @@ final class AppModel: ObservableObject {
             errors[email] = error as? GoogleError ?? GoogleError(error.localizedDescription)
             if lists[email] == nil { lists[email] = List() }
         }
+    }
+
+    /// 出している一覧を Gmail と照らし合わせ、もうそこにないものを読み直す。控えが何かでずれても、ここで直る。
+    private func verify(_ email: String, _ folder: Folder, now: Bool) async {
+        let name = "\(email)/\(folder.countID)"
+        guard now || verified[name].map({ $0 < Date() - 600 }) ?? true else { return }
+        do {
+            let api = try gmail(email)
+            var listed: Set<String> = [], page: String?, tries = 0
+            repeat {
+                let part = try await api.index(folder, page: page)
+                listed.formUnion(part.ids)
+                (page, tries) = (part.next, tries + 1)
+            } while page != nil && tries < 4 && stores[email]?.strays(folder, listed: listed).isEmpty == false
+            let strays = Array((stores[email]?.strays(folder, listed: listed) ?? []).prefix(60))
+            var fixed: [MailThread] = []
+            for (id, thread) in try await inOrder(strays, { id in (id, try await api.summary(id, version: nil)) }) {
+                if let thread { stores[email]?.put(thread); fixed.append(thread) } else { stores[email]?.drop(id) }
+            }
+            if !strays.isEmpty { settle(email, fixed, []) }
+            verified[name] = Date()
+        } catch {} // 次の確認で、またやってみる。
     }
 
     private func loadTop(_ email: String, _ folder: Folder) async throws {

@@ -48,6 +48,8 @@ public struct MailStore: Codable {
         guard let shelf = shelves[folder] else { return nil }
         return (shelf.ids.compactMap { threads[$0] }.sorted { ($0.date, $0.threadID) > ($1.date, $1.threadID) }, shelf.more)
     }
+    /// 一覧に出しているのに、Gmail の一覧にはないもの。新しい順。
+    public func strays(_ folder: Folder, listed: Set<String>) -> [String] { (list(folder)?.threads ?? []).map(\.threadID).filter { !listed.contains($0) } }
     public func needsList(_ folder: Folder) -> Bool { shelves[folder].map(\.stale) ?? true }
     public func token(_ folder: Folder) -> String? { shelves[folder]?.token }
 

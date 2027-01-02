@@ -138,6 +138,21 @@ final class GoogleTests: XCTestCase {
     }
 
     /// 振り分けと自動返信は、追加の許可があるときだけ変えられる。
+    /// 控えがずれて受信トレイに残ったメールを、Gmail と照らし合わせて外す。
+    func testStrays() async throws {
+        let gmail = GmailAPI(session: try await signIn(), account: "hana@example.com"), inbox = Folder.system("INBOX")
+        var store = MailStore()
+        store.setTop(inbox, try await gmail.list(inbox, query: "", page: nil))
+        var listed = Set(try await gmail.index(inbox, page: nil).ids)
+        XCTAssertEqual(store.strays(inbox, listed: listed), [])
+        try await gmail.modify("trip", remove: ["INBOX"])
+        listed = Set(try await gmail.index(inbox, page: nil).ids)
+        XCTAssertEqual(store.strays(inbox, listed: listed), ["trip"])
+        let fresh = try await gmail.summary("trip", version: nil)
+        store.put(try XCTUnwrap(fresh))
+        XCTAssertEqual(store.list(inbox)?.threads.map(\.threadID), ["wallpaper", "news"])
+    }
+
     func testUnreadAndReadAll() async throws {
         let gmail = GmailAPI(session: try await signIn(), account: "hana@example.com")
         func counts() async throws -> [String: Int] { Dictionary(uniqueKeysWithValues: try await gmail.labels().map { ($0.id, $0.unread) }) }

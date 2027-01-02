@@ -136,6 +136,15 @@ public struct GmailAPI: Sendable {
         return Page(threads: threads.compactMap { $0 }.filter { folder != .archive || folder.holds($0) }, next: reply.nextPageToken)
     }
 
+    /// いまこの場所に並ぶやり取りの番号だけ。500 件ずつ。
+    public func index(_ folder: Folder, page: String?) async throws -> (ids: [String], next: String?) {
+        struct Reply: Decodable { struct Item: Decodable { var id: String }; var threads: [Item]?; var nextPageToken: String? }
+        var q = [("maxResults", "500")] + Self.place(folder, query: "")
+        if let page { q.append(("pageToken", page)) }
+        let reply = try await session.json(Reply.self, url("threads", q))
+        return ((reply.threads ?? []).map(\.id), reply.nextPageToken)
+    }
+
     /// 一覧の 1 行分。見つからなければ nil。
     public func summary(_ id: String, version: String?) async throws -> MailThread? {
         if let known = await session.summary(id, version: version) { return known }
